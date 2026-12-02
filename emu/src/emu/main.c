@@ -96,7 +96,12 @@ static volatile u8 g_bat_go;
 uint32_t jit_used(void);
 
 /* Settings, filled in by the ROM builder (magic "PMXC"). */
-#ifdef TC_LZ
+#if defined(TC_LZ) && defined(MAIN_FAR)
+/* 1.7.7 MAIN_FAR: version 6 = far_off/far_k used (a long save that does not fit unpacked beside the Paradise firmware);
+ * the template says 6: the Studio may place blocks there */
+typedef struct { u32 magic, version, guest_off, guest_size, save_off, device; u8 map[128]; u32 spare_end, flags, lz_off, far_off, far_k; } PmxCfg;
+#define PMX_VER 6u
+#elif defined(TC_LZ)
 typedef struct { u32 magic, version, guest_off, guest_size, save_off, device; u8 map[128]; u32 spare_end, flags, lz_off; } PmxCfg;
 #define PMX_VER 5u   /* 1.7.3 (GUEST_LZ): lz_off = table of the packed cold blocks (0 = none); the template says 5: the Studio may pack */
 #else
@@ -278,6 +283,9 @@ static u32 g_pc_n, g_pc_first, g_pc_last, g_pc_rt;
 /* test5: where this program's image lies in the flash. A further TamaEmu of the menu has its image right behind its
  * guest area (spare_end), not at 0x0A0000; checking against 0x0A0000 copied the main TamaEmu's settings over its own
  * and the other ROM started (Bernd: iD L and P's, always the one added first). */
+#ifdef PG_BIG
+__attribute__((minsize))   /* 1.7.7 test31: room for PG_BIG (state.c) */
+#endif
 static u32 app_flash(void){
   if(g_cfg.version>=3u){ u32 a=g_cfg.spare_end;
     if(a && a<0x1000000u && !(a & 0xFFFFu) && a!=0xA0000u){
@@ -542,6 +550,9 @@ TC_INIT static void setup_rom(Emu *e){
     u32 k=g_cfg.map[i];
     if(k==0xFE) k=i;                       /* old layout: linear */
     if(k==0xFF || (i<<16)>=e->dev.rom_size){ e->rom_src[i]=0; e->rom_blk[i]=0; continue; }
+#ifdef MAIN_FAR
+    if(g_sc.far_k && k>=g_sc.far_k) e->rom_src[i]=(const uint8_t*)(0x60000000u + g_sc.far_off + ((k-g_sc.far_k)<<16)); else
+#endif
     e->rom_src[i]=(const uint8_t*)(0x60000000u + g_cfg.guest_off + (k<<16));
 #ifdef ROM_CACHED
     e->rom_blk[i]= k<16 ? (const uint8_t*)(0x10000000u + (k<<16)) : e->rom_src[i];
@@ -646,7 +657,10 @@ static u32 g_sw_n, g_sw_f, g_sw_k;
 #ifdef EMU_CARE
 /* test30: care and Gotchi Points in the settings, per firmware (its reset vector), found in the simulation and checked
  * on the game's status pages: hunger (raised to its full value), happy/love (P's ring, 4U love), Gotchi Points (u32) */
-#ifdef EMU_CARE_SICK
+#if defined(CARE_ALL)
+static u32 g_care_c;
+#define U4_SK 0x0C
+#elif defined(EMU_CARE_SICK)
 /* 1.7.5 test4: iD L: sk = the sick flag's offset from hun (hun+0x0C, the skull, found in the simulation: the game's own
  * medicine clears it and the counter after it; the rest the game cleans up itself), 0 = none. FULL CARE clears both, and
  * a short C afterwards makes the game draw its room again (healthy, without skull) */
@@ -660,6 +674,30 @@ typedef struct { u32 rv; u16 hun, hap, pts, med; u8 hmax, mul, add, mask; } EmuC
 /* test32: the happy bar (iD L: friend level, Plus Color: HAPPY!, P's: ring, 4U: love) only as far as the game itself
  * lets it grow, read from each firmware's own code: mul * (medals in med, bits of mask) + add; mask 0 (4U): 100 once
  * the stage byte med is above 2, else 30 */
+#ifdef CARE_ALL
+/* 1.7.7 test9 CARE_ALL: hap, pts, med as offsets from hun (16 bytes an entry, PRAM is tight). sk: the block with the
+ * sick flag (and the counter after it) at hun+sk, the poop count at hun+sk+0x0B and the call at hun+sk-8 (+1, +5);
+ * bit 7: the game's sickness not known, only poop and call. dt: dirty (cleared by the bath), 0 = no bath. Found in the
+ * simulation with the game's own medicine, toilet and bath and checked over an hour of care: P's lie one byte later
+ * than iD / iD L / Plus Color; iD (4 MB) and Hexagontchi are laid out as Plus Color (Hexagontchi: its happy bar, iD:
+ * as iD L, 19 as a baby). A call left open turns into a care mistake and makes the Tama sick again, so it goes too. */
+typedef struct { u32 rv; u16 hun; u8 hap, pts, med, hmax, mul, add, mask, sk, dt, _r; } EmuCare;   /* 0x8xxx: dstram 0x84xxx, else a0ram */
+OVL_RO static const EmuCare CARE[] = {
+  { 0x00C2F0ECu, 0x8125u, 0x07, 0x13, 0x39, 4, 10, 10, 0x7F, 0x0C, 0 },      /* Plus Color v040 */
+  { 0x00C4215Eu, 0x8129u, 0x07, 0x13, 0x39, 4, 10, 10, 0x7F, 0x0C, 0 },      /* Hexagontchi */
+  { 0x00C907FAu, 0x81A5u, 0x07, 0x13, 0x4A, 4, 20, 19, 0x0F, 0x0C, 0 },      /* iD v043 */
+  { 0x00C939EAu, 0x81A5u, 0x07, 0x13, 0x4A, 4, 20, 19, 0x0F, 0x0C, 0 },      /* iD v048 (Lovely Melody) */
+  { 0x024CA8FEu, 0x8221u, 0x07, 0x13, 0x4B, 4, 20, 19, 0x0F, 0x0C, 0x4A },   /* iD L v050 */
+  { 0x024CA942u, 0x8225u, 0x07, 0x13, 0x4B, 4, 20, 19, 0x0F, 0x0C, 0x4A },   /* iD L v050 (2011-02-24) */
+  { 0x024CAA72u, 0x8225u, 0x07, 0x13, 0x4B, 4, 20, 19, 0x0F, 0x0C, 0x4A },   /* iD L v053 (English) */
+  { 0x024BD18Au, 0x8201u, 0x07, 0x13, 0x4F, 4, 20, 19, 0x0F, 0x0C, 0x4E },   /* iD L v054 (15th) */
+  { 0x024C14F6u, 0x8201u, 0x07, 0x13, 0x4F, 4, 20, 19, 0x0F, 0x0C, 0x4E },   /* iD L v055 (Princess Spacy) */
+  { 0x024FDFE6u, 0x12ACu, 0x08, 0x14, 0x4E, 4, 4, 4, 0x0F, 0x0D, 0x4D },     /* P's */
+  { 0x024FE1FEu, 0x12B0u, 0x08, 0x14, 0x4E, 4, 4, 4, 0x0F, 0x0D, 0x4D },     /* P's 2013 */
+  { 0x024F6256u, 0x11A1u, 0x07, 0x13, 0x41, 6, 0, 0, 0, U4_SK, 0 },         /* 4U+ */
+  { 0x024C680Au, 0x12A9u, 0x07, 0x13, 0x41, 6, 0, 0, 0, U4_SK, 0 },         /* 4U v001 */
+};
+#else
 OVL_RO static const EmuCare CARE[] = {
   { 0x00C2F0ECu, 0x8125u, 0x812Cu, 0x8138u, 0x815Eu, 4, 10, 10, 0x7F CARE_SK(0x0C) },   /* Plus Color v040 (test5: same sick and call bytes as iD L) */
 #ifdef EMU_CARE_SICK
@@ -681,8 +719,57 @@ OVL_RO static const EmuCare CARE[] = {
   { 0x024F6256u, 0x11A1u, 0x11A8u, 0x11B4u, 0x11E2u, 6, 0, 0, 0 },        /* 4U+ */
   { 0x024C680Au, 0x12A9u, 0x12B0u, 0x12BCu, 0x12EAu, 6, 0, 0, 0 },        /* 4U v001 */
 };
+#endif
 OVL_FN static const EmuCare *care_find(Emu *e){ u32 v=mem_read32(e, e->dev.ttbr_reset); for(u32 i=0;i<sizeof CARE/sizeof CARE[0];i++) if(CARE[i].rv==v) return &CARE[i]; return 0; }
 OVL_FN static u8 *care_p(Emu *e, u32 a){ return (a & 0x8000u) ? e->dstram+(a & 0x7FFFu) : e->a0ram+a; }
+#ifdef AUTO_CARE
+/* 1.7.7 AUTO_CARE: while switched on (options bit 2, kept on the device) hunger and happy are filled from clock_sync (every 1024 rounds of the main loop) and a
+ * sick Tama is healed (with the short C as FULL CARE). care_arm (in the overlay, from the menu and once after the
+ * start) finds the firmware's entry and keeps the places and the full values; the main loop only writes them. */
+#ifdef CARE_ALL
+static u8 *g_ach, *g_aca, *g_acx[4], g_achm, g_acc, g_ac_arm;   /* g_acx: sick, poop, dirty, call */
+#else
+static u8 *g_ach, *g_aca, *g_acs, g_achm, g_acc, g_ac_arm;
+#endif
+OVL_FN static void care_arm(Emu *e){
+  const EmuCare *c=care_find(e); g_ac_arm=1u; g_ach=0;
+  if(!c) return;
+#ifdef CARE_ALL
+  u8 *h=care_p(e,c->hun), **q=g_acx;
+  u32 m=h[c->med], cap; if(c->mask){ m&=c->mask; cap=0; while(m){ cap+=c->mul; m&=m-1u; } cap+=c->add; } else cap=m>2u?100u:30u;
+  u32 k=c->sk & 0x7Fu; g_aca=h+c->hap; g_acc=(u8)cap; g_achm=c->hmax;
+  q[0]=(c->sk & 0x80u) ? 0 : h+k; q[1]=h+k+0x0Bu; q[2]=c->dt ? h+c->dt : 0; q[3]=h+k-8u; g_ach=h;
+#else
+  u32 m=*care_p(e,c->med), cap; if(c->mask){ m&=c->mask; cap=0; while(m){ cap+=c->mul; m&=m-1u; } cap+=c->add; } else cap=m>2u?100u:30u;
+  g_aca=care_p(e,c->hap); g_acc=(u8)cap; g_achm=c->hmax; g_acs=0;
+#ifdef EMU_CARE_SICK
+  if(c->sk) g_acs=care_p(e,(u16)(c->hun+c->sk));
+#endif
+  g_ach=care_p(e,c->hun);
+#endif
+}
+#ifdef CARE_WIN_MENU
+/* CARE_WIN_MENU: outside the schedule of the Paramix menu (CARE, SCHEDULE: its week bits in the Paradise's settings
+ * page, one per hour from Monday 0:00) only FULL CARE (all != 0) helps */
+__attribute__((noinline, minsize)) static void care_tick(u32 all){
+  { const volatile u8 *w=(const volatile u8 *)0x60EFEFCAu; u32 t=(g_para+(REG(0x45000304u)-g_para_cnt))/3600u%168u+72u;
+    if(t>=168u) t-=168u;
+    if(!all && g_para && w[0]==0x57u && !((w[4+(t>>3)]>>(t&7u))&1u)) return; }
+  u8 *h=g_ach; if(!h) return;
+#else
+__attribute__((noinline, minsize)) static void care_tick(void){
+  u8 *h=g_ach; if(!h) return;
+#endif if(*h<g_achm) *h=g_achm; if(*g_aca<g_acc) *g_aca=g_acc;
+#ifdef CARE_ALL
+  /* sick (with the counter after it), poop, dirty: cleared as the game's medicine, toilet and bath do; then the open
+   * call goes and a short C draws the room again */
+  { u8 **q=g_acx; u32 n=0; for(u32 i=0;i<3u;i++){ u8 *p=q[i]; if(p && *p){ *p=0; p[i==0u]=0; n=1u; } }
+    if(n){ u8 *k=q[3]; k[0]=0; k[1]=0; k[5]=0; g_care_c=1u; } }
+#elif defined(EMU_CARE_SICK)
+  if(g_acs && (g_acs[0]|g_acs[1])){ g_acs[0]=0; g_acs[1]=0; g_care_c=1u; }
+#endif
+}
+#endif
 #endif
 static u32 g_ovl;                         /* speed display on (short wheel press) */
 /* Timing (v0.8.20): cycles from SysTick (g_ms * 96000 + elapsed part of the current ms).
@@ -716,15 +803,19 @@ __attribute__((minsize)) static void opt_apply(u32 f){ g_hw_vol=(0x0312u>>(((f>>
  * bits when they were changed, the bits, check. The Studio's bits win again once they are changed there. */
 #define OPT_SEC (g_cfg.save_off+0x4F000u)
 #define OPT_MAGIC 0x4F584D50u   /* "PMXO" */
+#if defined(AUTO_CARE) && defined(CARE_WIN)
+static u32 g_opt, g_optsec[5];   /* CARE_WIN: [4] the schedule (to, from, days, 0x57 = on a schedule; old sectors 0xFF..: always) */
+#else
 static u32 g_opt, g_optsec[4];
+#endif
 static u32 opt_studio(void){ return (g_cfg.version>=4u ? g_cfg.flags : 0u) & 0xF7F0000u; }
 #ifdef EMU_DIM
 /* the device-only bits (dim 8-14, language 0-1) stay when the Studio's bits were changed */
-static void opt_load(void){ u32 *s=g_optsec; flash_read(OPT_SEC, s, 16);
-  int ok = s[0]==OPT_MAGIC && s[3]==(s[0]^s[1]^s[2]) && !(s[2]&~0xF7F7F03u);
-  g_opt = ok && s[1]==opt_studio() ? s[2] : opt_studio() | (ok ? s[2] & 0x7F03u : 0u); }
+static void opt_load(void){ u32 *s=g_optsec; flash_read(OPT_SEC, s, sizeof g_optsec);
+  int ok = s[0]==OPT_MAGIC && s[3]==(s[0]^s[1]^s[2]) && !(s[2]&~0xF7F7F07u);   /* AUTO_CARE: bit 2 stays as well */
+  g_opt = ok && s[1]==opt_studio() ? s[2] : opt_studio() | (ok ? s[2] & 0x7F07u : 0u); }
 #else
-static void opt_load(void){ u32 *s=g_optsec; flash_read(OPT_SEC, s, 16);
+static void opt_load(void){ u32 *s=g_optsec; flash_read(OPT_SEC, s, sizeof g_optsec);
   g_opt = (s[0]==OPT_MAGIC && s[1]==opt_studio() && s[3]==(s[0]^s[1]^s[2]) && !(s[2]&~0xF7F0000u)) ? s[2] : opt_studio(); }
 #endif
 #ifdef ASK_LANG
@@ -732,7 +823,29 @@ static void opt_load(void){ u32 *s=g_optsec; flash_read(OPT_SEC, s, 16);
 #define EMU_EN() ((g_opt & 3u) ? (g_opt & 3u) == 2u : (g_cfg.flags & 1u) != 0u)
 #endif
 OVL_FN static void opt_store(void){ u32 *s=g_optsec; s[0]=OPT_MAGIC; s[1]=opt_studio(); s[2]=g_opt; s[3]=s[0]^s[1]^s[2];
-  hw_tone(0); flash_prog4k(OPT_SEC, s); }   /* the DMA takes 4 KB from here: only the first 16 bytes count */
+  hw_tone(0); flash_prog4k(OPT_SEC, s); }   /* the DMA takes 4 KB from here: only the first 16 (CARE_WIN: 20) bytes count */
+#if defined(AUTO_CARE) && defined(CARE_WIN)
+/* 1.7.7 CARE_WIN (carewin.h): AUTO CARE on a schedule. The main loop only arms again at g_cw_t (the next full hour,
+ * PRAM is full); cw_gate in the overlay then leaves the places empty outside the window, so care_tick does nothing. */
+#include "carewin.h"
+#define CW_MARK 0x57u
+static u32 g_cw_t;
+OVL_FN static void cw_gate(void){
+  u32 r=REG(0x45000304u), w=g_optsec[4], t=g_para+(r-g_para_cnt);
+  if((w>>24)!=CW_MARK){ g_cw_t=r+0x40000000u; return; }
+  g_cw_t=r+3600u-t%3600u;
+  if(g_para && !cw_open(t,(u8)(w>>16),(u8)(w>>8),(u8)w)) g_ach=0;
+}
+/* the three values on the device in one line of six digits: first and last day (1 = Monday .. 7 = Sunday), start and
+ * end hour, e.g. 15 07 17 = Monday to Friday, 7:00 to 17:00 */
+OVL_FN static void cw_edit(u32 *w, int en){
+  u32 s=cw_days((u8)(*w>>16)), v=(((s>>4)+1u)*10u+(s&15u)+1u)*10000u+cw_from((u8)(*w>>8))*100u+cw_to((u8)*w);
+  if(!hw_num_edit(en ? "DAYS FROM UNTIL" : "TAGE VON BIS", &v, 6, 772424u, en)) return;
+  u32 a=v/100000u, b=v/10000u%10u, f=v/100u%100u, t=v%100u;
+  if(a-1u>6u || b-1u>6u) a=1u, b=5u;
+  *w=(CW_MARK<<24)|((a-1u)<<20)|((b-1u)<<16)|((f<24u ? f : 7u)<<8)|(t-1u<24u ? t : 17u);
+}
+#endif
 #endif
 #endif
 /* Measure the size of the RAM at 0x20000000 (v0.8.15): read and write from 0x20001000 in 2 KB steps.
@@ -866,6 +979,17 @@ __attribute__((noinline, minsize)) static void clock_disc(Emu *e, s32 behind){
 #endif
 __attribute__((noinline, minsize)) static void clock_sync(Emu *e){
   u32 run_ms = g_run_ms;
+#ifdef AUTO_CARE
+#if defined(CARE_WIN_MENU)
+  /* CARE_WIN_MENU: the schedule of the Paramix menu (CARE, SCHEDULE): its week bits in the Paradise's settings page */
+  if(g_opt & 4u){ if(!g_ac_arm){ ovl_load(); care_arm(e); }
+    care_tick(0); }
+#elif defined(CARE_WIN)
+  if(g_opt & 4u){ if((s32)(REG(0x45000304u)-g_cw_t)>=0) g_ac_arm=0; if(!g_ac_arm){ ovl_load(); care_arm(e); cw_gate(); } care_tick(); }   /* CARE_WIN */
+#else
+  if(g_opt & 4u){ if(!g_ac_arm){ ovl_load(); care_arm(e); } care_tick(); }   /* AUTO_CARE: only what is missing */
+#endif
+#endif
 #ifdef BAT_GUARD
   if (bat_guard_tick()) g_bat_go = 1;
 #endif
@@ -947,7 +1071,10 @@ static void boot(void){
 #endif
   g_sc.guest_off=g_cfg.guest_off; g_sc.guest_size=g_cfg.guest_size; g_sc.save_off=g_cfg.save_off; g_sc.device=g_cfg.device; g_sc.map=g_cfg.map; g_sc.spare_end = g_cfg.version>=3u ? g_cfg.spare_end : 0u;
 #ifdef SESS_FLAG
-  g_sc.nosess = g_cfg.version>=4u && (g_cfg.flags & 0x1000u);   /* 1.7.3 test7: flags bit 12 = no session (run state) */
+  g_sc.nosess = g_cfg.version>=4u && (g_cfg.flags & 0x1000u);
+#ifdef MAIN_FAR
+  if(g_cfg.version>=6u && g_cfg.far_k>=16u && g_cfg.far_k<128u){ g_sc.far_off=g_cfg.far_off; g_sc.far_k=g_cfg.far_k; }
+#endif   /* 1.7.3 test7: flags bit 12 = no session (run state) */
 #endif
   hw_init();
 #ifdef PARA_FLASH_LATE
@@ -1059,6 +1186,49 @@ static void boot(void){
 /* 1.6.8: wheel short: settings (the game stands still meanwhile); 1.6.13 test10: from the overlay */
 OVL_FN static void menu_run(Emu *e){
 #ifdef EMU_CARE
+#if defined(AUTO_CARE) && defined(ASK_LANG)
+      for(;;){
+        const EmuCare *c=care_find(e); int en=EMU_EN();
+#ifdef CARE_WIN
+        const char *cx[3]={ c ? "GOTCHI POINTS" : 0, c ? "PFLEGE VOLL|FULL CARE" : 0, c ? (!(g_opt & 4u) ? "AUTOPFLEGE AUS|AUTO CARE OFF" : (g_optsec[4]>>24)==CW_MARK ? "AUTOPFLEGE ZEITPLAN|AUTO CARE SCHEDULE" : "AUTOPFLEGE AN|AUTO CARE ON") : 0 };
+#else
+        const char *cx[3]={ c ? "GOTCHI POINTS" : 0, c ? "PFLEGE VOLL|FULL CARE" : 0, c ? ((g_opt & 4u) ? "AUTOPFLEGE AN|AUTO CARE ON" : "AUTOPFLEGE AUS|AUTO CARE OFF") : 0 };
+#endif
+        u32 n=hw_opts_menu_xn(g_opt, en, cx, 3);
+        if(n & 3u) en=(n & 3u)==2u;   /* the language may have been changed in the menu */
+        #ifdef CARE_ALL
+        if(n & 0x80000000u){ u8 *p=care_p(e,c->hun)+c->pts; u32 x=(n>>28)&7u;
+#else
+        if(n & 0x80000000u){ u8 *p=care_p(e,c->pts); u32 x=(n>>28)&7u;
+#endif n&=0x0FFFFFFFu;
+#ifdef CARE_WIN
+          /* off -> on -> on a schedule (the three values asked) -> off */
+          if(x==2u){ u32 w=g_optsec[4];
+            if(!(n & 4u)){ n|=4u; w&=0x00FFFFFFu; }
+            else if((w>>24)!=CW_MARK){ w=(w&0x00FFFFFFu)|(CW_MARK<<24); cw_edit(&w, en); }
+            else n&=~4u;
+            if(n!=g_opt || w!=g_optsec[4]){ g_optsec[4]=w; g_opt=n; opt_apply(n); opt_store(); } care_arm(e); cw_gate(); continue; }
+          if(x==1u){ care_arm(e); care_tick(); cw_gate();   /* FULL CARE: the same as AUTO CARE, once (then the schedule again) */
+#else
+          if(x==2u){ n^=4u; if(n!=g_opt){ g_opt=n; opt_apply(n); opt_store(); } care_arm(e); continue; }
+#ifdef CARE_WIN_MENU
+          if(x==1u){ care_arm(e); care_tick(1);   /* FULL CARE: the same as AUTO CARE, once (also outside the schedule) */
+#else
+          if(x==1u){ care_arm(e); care_tick();   /* FULL CARE: the same as AUTO CARE, once */
+#endif
+#endif
+#if defined(CARE_ALL)
+            if(g_ach){ u8 *k=g_acx[3]; k[0]=0; k[1]=0; k[5]=0; }
+#elif defined(EMU_CARE_SICK) && defined(EMU_CARE_CALL)
+            if(g_acs){ u8 *k=g_ach; k[4]=0; k[5]=0; k[9]=0; }
+#endif
+          }
+          else { u32 v=p[0]|(u32)p[1]<<8|(u32)p[2]<<16; if(hw_num_edit("GOTCHI POINTS",&v,5,99999u,en)){ p[0]=(u8)v; p[1]=(u8)(v>>8); p[2]=(u8)(v>>16); p[3]=0; } }
+        }
+        if(n!=g_opt){ g_opt=n; opt_apply(n); opt_store(); }
+        return;
+      }
+#else
 #ifdef ASK_LANG
         const EmuCare *c=care_find(e); int en=EMU_EN();
         const char *cx[2]={ c ? "GOTCHI POINTS" : 0, c ? "PFLEGE VOLL|FULL CARE" : 0 };
@@ -1083,10 +1253,12 @@ OVL_FN static void menu_run(Emu *e){
           }
           else { u32 v=p[0]|(u32)p[1]<<8|(u32)p[2]<<16; if(hw_num_edit("GOTCHI POINTS",&v,5,99999u,en)){ p[0]=(u8)v; p[1]=(u8)(v>>8); p[2]=(u8)(v>>16); p[3]=0; } }
           n&=0x0FFFFFFFu; }
+        if(n!=g_opt){ g_opt=n; opt_apply(n); opt_store(); }
+#endif
 #else
         u32 n=hw_opts_menu(g_opt, (int)(g_cfg.flags & 1u));
-#endif
         if(n!=g_opt){ g_opt=n; opt_apply(n); opt_store(); }
+#endif
 }
 #endif
 /* test26 CLK_ECO: the main loop for size (the 64 KB were full); the hot paths (core, JIT, LCD push) stay -O2 */

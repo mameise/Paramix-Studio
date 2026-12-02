@@ -120,12 +120,19 @@ C.zipRead(z, async (b) => new Uint8Array(zlib.inflateRawSync(b))).then(files => 
   function fakeDevice(mem) {
     const devSide = new FL.Link({ write: async () => {} });
     const sec = new Uint8Array(0x1000), io = { onData: null };
+    // FAST_BAUD: mem.baudOk = the device can do 921600 (fast app), mem.adapterSlow = the adapter cannot (frames lost)
+    if (mem.baudOk) { mem.devBaud = mem.devBaud || 460800; io.baud = 460800; io.setBaud = async (b) => { io.baud = b; (mem.setBauds = mem.setBauds || []).push(b); }; }
     io.write = async (d) => {
+      if (mem.baudOk && (io.baud !== mem.devBaud || (io.baud === 921600 && mem.adapterSlow))) {
+        if (mem.trial) { mem.trial = false; setTimeout(() => { mem.devBaud = 460800; }, 50); }   // the device goes back by itself
+        return;
+      }
       devSide.feed(d);
       for (const f of devSide.frames.splice(0)) {
         const p = f.payload, u = (o) => (p[o] | p[o + 1] << 8 | p[o + 2] << 16 | p[o + 3] << 24) >>> 0;
         let out = new Uint8Array(0);
-        if (f.type === 1) { out = new Uint8Array(44); out[8] = mem[0xD49000]; out[10] = 0; out[11] = 16; out.set([0, 0, 0, 1], 32); }
+        (mem.types = mem.types || {})[f.type] = (mem.types[f.type] || 0) + 1;
+        if (f.type === 1) { out = new Uint8Array(44); out[8] = mem[0xD49000]; out[10] = 0; out[11] = 16; out.set([0, 0, 0, 1], 32); if (mem.fast) out[40] = 64 | (mem.baudOk ? 128 : 0); if (mem.batch) out[41] = 8; }
         else if (f.type === 5) out = mem.slice(f.off, f.off + u(0));
         else if (f.type === 6) { const c = FL.crc32(mem, f.off, u(0)); out = new Uint8Array([c & 255, c >>> 8 & 255, c >>> 16 & 255, c >>> 24]); }
         else if (f.type === 13) { out = new Uint8Array(16); out[12] = 1; }
@@ -134,6 +141,15 @@ C.zipRead(z, async (b) => new Uint8Array(zlib.inflateRawSync(b))).then(files => 
         else if (f.type === 11) {
           if (mem.precheck && FL.crc32(sec) !== u(0)) { out = new Uint8Array(8); const c = FL.crc32(sec); out.set([c & 255, c >>> 8 & 255, c >>> 16 & 255, c >>> 24, 2]); mem.prechecked = (mem.prechecked || 0) + 1; }
           else { mem.set(sec, f.off & ~0xFFF); out = new Uint8Array(8); const c = FL.crc32(sec); out.set([c & 255, c >>> 8 & 255, c >>> 16 & 255, c >>> 24]); } }
+        else if (f.type === 14) { out = new Uint8Array(8); out.set([mem.clk & 255, mem.clk >>> 8 & 255, mem.clk >>> 16 & 255, mem.clk >>> 24, 0x80]); }
+        else if (f.type === 15) { if (!mem.clkStuck) mem.clk = u(0); out = new Uint8Array([mem.clk & 255, mem.clk >>> 8 & 255, mem.clk >>> 16 & 255, mem.clk >>> 24]); }
+        else if (f.type === 18 && mem.fast) { mem.set(p, f.off); out = new Uint8Array(8); const c = FL.crc32(p); out.set([c & 255, c >>> 8 & 255, c >>> 16 & 255, c >>> 24]); }   // FAST_UART WRITE_SECTOR
+        else if (f.type === 19 && mem.fast) { let m = 0; for (let i = 0; i < 16; i++) if (FL.crc32(mem, f.off + i * 0x1000, 0x1000) !== u(4 * i)) m |= 1 << i; out = new Uint8Array([m & 255, m >> 8]); }   // COMPARE_SECTORS
+        else if (f.type === 26 && mem.batch) {   // FW_BATCH: 16 frames of 4 KB, then the empty status frame (batchDrop: one frame lost)
+          for (let i = 0; i < 16; i++) { const o = f.off + i * 0x1000, d = devSide.frame(26, f.seq, o, mem.slice(o, o + 0x1000)); if (mem.batchDrop && !--mem.batchDrop) continue; setImmediate(() => io.onData(d)); }
+        }
+        else if (f.type === 20 && mem.baudOk) { setImmediate(() => { mem.devBaud = u(0) === 13 ? 921600 : 460800; mem.trial = u(0) === 13; }); }   // SET_BAUD after its answer
+        if (f.type !== 20) mem.trial = false;
         setImmediate(() => io.onData(devSide.frame(f.type, f.seq, f.off, out)));
       }
     };
@@ -215,6 +231,41 @@ C.zipRead(z, async (b) => new Uint8Array(zlib.inflateRawSync(b))).then(files => 
       const r5 = await dev.write(img5, { onlyChanged: true, keep: null, rescueApp: app }, null);
       ok(mem.prechecked === 1 && mem[0x300000] === 0x99 && mem[0x300800] === 0x98 && r5.written >= 1, 'flash: buffer checked before erasing, sector sent again');
       mem.precheck = false; }
+    // 1.7.7 FAST_UART: a flash app that says so gets one exchange per sector and one compare per differing 64 KB block;
+    // header and rescue start keep the two steps
+    { const mf = new Uint8Array(mem); mf.fast = true; const iof = fakeDevice(mf), df = (await FL.connect(iof, new Uint8Array(16), {})).dev;
+      ok(df.info.fastWrite && !dev.info.fastWrite, 'fast: only with the flash app that says so');
+      const img6 = new Uint8Array(mf); for (let k = 0; k < 40; k++) img6[0x400000 + k * 0x1000 + 7] = k + 1; img6[0x5F0000] = 0x31; img6[0x10] = 0x3C;
+      mf.types = {};
+      const r6 = await df.write(img6, { onlyChanged: true, keep: null, rescueApp: app }, null);
+      const same = Buffer.compare(Buffer.from(mf.subarray(0, 0xFF0000)), Buffer.from(img6.subarray(0, 0xFF0000))) === 0;
+      ok(same && r6.written === 42 && mf.types[18] === 41 && mf.types[19] === 5 && (mf.types[11] || 0) === 2, 'fast: 41 sectors in one step each, 5 blocks compared at once, header in two steps (' + JSON.stringify(mf.types) + ')');
+      const o6 = new Uint8Array(mem), io7 = fakeDevice(o6), d7 = (await FL.connect(io7, new Uint8Array(16), {})).dev; o6.types = {};
+      await d7.write(img6, { onlyChanged: true, keep: null, rescueApp: app }, null);
+      ok(Buffer.compare(Buffer.from(o6.subarray(0, 0xFF0000)), Buffer.from(img6.subarray(0, 0xFF0000))) === 0 && !o6.types[18] && !o6.types[19] && o6.types[11] === 43, 'fast: an older flash app gets the same result the old way');
+    }
+    // 1.7.7 CLOCK_CHECK: a counter that did not take the value (here 100 below it) is no success
+    { mem.clk = 1000; ok(await dev.clockSet(5000) && mem.clk === 5000, 'clock: set');
+      mem.clkStuck = true; mem.clk = 4900; ok(!(await dev.clockSet(5000)), 'clock: a counter below the value is no success'); mem.clkStuck = false; }
+    // 1.7.7 FAST_BAUD / FAST_READ: 921600 when device and adapter can, back to 460800 when the adapter cannot; reading skips empty sectors
+    { const mb = new Uint8Array(mem); mb.fast = true; mb.baudOk = true; const iob = fakeDevice(mb), rb = await FL.connect(iob, new Uint8Array(16), {});
+      ok(rb.fast && iob.baud === 921600 && mb.devBaud === 921600, 'baud: 921600 when both can');
+      mb.types = {}; const dmp = await rb.dev.dump(null, null);
+      const nff = (() => { let n = 0; for (let i = 0; i < 0x1000000; i += 0x1000) if (mb.subarray(i, i + 0x1000).some((x) => x !== 0xFF)) n++; return n; })();
+      ok(Buffer.compare(Buffer.from(dmp), Buffer.from(mb)) === 0 && mb.types[5] === nff && mb.types[19] === 256, 'read: same image, only the ' + nff + ' sectors with data read (' + mb.types[5] + ')');
+      // 1.7.7 FW_BATCH: full 64 KB blocks in one request, a lost frame falls back to single reads
+      { const mc = new Uint8Array(mb); mc.fast = true; mc.batch = true; for (let i = 0x300000; i < 0x320000; i++) mc[i] = (i * 7) & 255;
+        const rc = await FL.connect(fakeDevice(mc), new Uint8Array(16), {}); mc.types = {};
+        const dc = await rc.dev.dump(null, null);
+        ok(Buffer.compare(Buffer.from(dc), Buffer.from(mc)) === 0 && mc.types[26] >= 2 && mc.types[5] < nff, 'batch read: same image, ' + mc.types[26] + ' blocks in one request each, ' + (mc.types[5] || 0) + ' single reads');
+        mc.types = {}; mc.batchDrop = 5; const rd2 = await rc.dev.read(0x300000, 0x20000);
+        ok(Buffer.compare(Buffer.from(rd2), Buffer.from(mc.subarray(0x300000, 0x320000))) === 0 && mc.types[5] === 16 && mc.types[26] === 2, 'batch read: a lost frame, that block read again in single reads'); }
+      iob.baud = 460800; const r2 = await FL.connect(iob, new Uint8Array(16), {});   // a new page while the device is still fast
+      ok(r2.dev.info && iob.baud === 921600, 'baud: a device still fast is found again');
+      const ms = new Uint8Array(mem); ms.fast = true; ms.baudOk = true; ms.adapterSlow = true; const ios = fakeDevice(ms), rs = await FL.connect(ios, new Uint8Array(16), {});
+      ok(!rs.fast && ios.baud === 460800 && ms.devBaud === 460800 && rs.dev.info, 'baud: back to 460800 when the adapter cannot');
+      const mo = new Uint8Array(mem); mo.baudOk = true; const ioo = fakeDevice(mo), ro = await FL.connect(ioo, new Uint8Array(16), {});
+      ok(!ro.fast && ioo.baud === 460800 && !(mo.setBauds || []).length, 'baud: an older flash app stays at 460800'); }
     // RESCUE_FIRST: the header is cleared once the rescue start is checked, the rest follows, the header comes back last
     const seen = []; const w0 = io.write; io.write = async (d) => { await w0(d); seen.push(mem[0], mem[0x200003]); };
     const img3 = new Uint8Array(mem); img3[0x200003] = 0x45;

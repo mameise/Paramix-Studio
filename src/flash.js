@@ -37,7 +37,19 @@ const FLASH_SIZE = 0x1000000, SECTOR = 0x1000, BLOCK64 = 0x10000;
 const BAUD = 460800;
 const FIRST_USER = 0x111000;   // write order starts here
 // PAU1 commands
-const CLOCK_READ = 14, CLOCK_SET = 15;
+const CLOCK_READ = 14, CLOCK_SET = 15, CLOCK_CHECK = true;
+/* 1.7.7 FAST_UART (as ParaLab 0.2.58 by ZW Cai): with a flash app that says so in HELLO (byte 40, bit 64) a sector goes
+ * in one exchange (WRITE_SECTOR: data and write together) and a differing 64 KB block is compared with one request
+ * (COMPARE_SECTORS: 16 CRCs). Older flash apps (an older rescue start on the device) keep the old way. */
+const FAST_UART = true, WRITE_SECTOR = 18, COMPARE_SECTORS = 19, CAP_FAST_WRITE = 64;
+/* 1.7.7 FAST_BAUD: a flash app with HELLO bit 128 switches to 921600 baud (SET_BAUD, divisor 13) when the Studio asks.
+ * The Studio reopens the port at that speed and says HELLO; if nothing comes back both go back to 460800 (the device
+ * by itself after about 3 s). The device stays fast until it restarts, so connecting tries both speeds.
+ * FAST_READ: reading skips empty sectors (one COMPARE_SECTORS against empty sectors per 64 KB block). */
+const FAST_BAUD = true, SET_BAUD = 20, CAP_BAUD = 128, BAUD2 = 921600, BAUD2_DIV = 13, FAST_READ = true;
+/* 1.7.7 FW_BATCH: a flash app with HELLO bit 2048 answers a 64 KB block to one BATCH_READ (26) with 16 frames of 4 KB and
+ * an empty status frame (as ParaLab 0.3 by ZW Cai). Fewer round trips when reading the device. */
+const FW_BATCH = true, BATCH_READ = 26, CAP_BATCH_READ = 2048;
 const HELLO = 1, READ = 5, CRC = 6, WRITE_TEST = 8, WRITE_BEGIN = 9, WRITE_DATA = 10, WRITE_COMMIT = 11, WRITE_FINISH = 12, WRITE_STATE = 13;
 // App loading: constants of the device's download protocol (needed to load our
 // own flash app, the same values as in the Paradise Flash Tool).
@@ -78,6 +90,8 @@ const MSG = {
   noRescue: 'no rescue start: 0xFF0000 is in use',
   noRescueRoom: 'no room for the write protection (rescue start, top 64 KB of the flash). Nothing was written. Remove a program from the start device and write again',
   rescueMode: 'the last write was cut off. The device waits in the flash screen: write again',
+  noteMyLab: 'the device had the My Lab firmware, nothing of it is kept',
+  realMyLab: 'this is a real My Lab with its own firmware. A My Lab is never written, only read',
   noAnswer: 'no answer. Put the device on the download screen and try again',
   noData: 'no answer, no data comes in from the adapter. Put the device on the download screen and try again. Still nothing: check the cable and the adapter driver',
   garbled: 'data comes in, but it is not readable ({n} bytes: {h}). Check the cable (TX and RX) and the adapter driver',
@@ -177,6 +191,15 @@ class Link {
     d[20] = payload.length & 255; d[21] = payload.length >> 8;
     d.set(payload, 24); w32(d, 24 + payload.length, crc32(d, 0, 24 + payload.length));
     return cobsEncode(d);
+  }
+  /** FW_BATCH: one request, several data frames (take) and an empty status frame at the end */
+  async requestBatch(type, off, take, ms) {
+    const seq = ++this.seq;
+    await this.io.write(this.frame(type, seq, off >>> 0, new Uint8Array(0)));
+    return this.until(() => {
+      while (this.frames.length) { const f = this.frames.shift(); if (f.type !== type || f.seq !== seq) continue; if (!f.payload.length) return f; take(f); }
+      return null;
+    }, ms, { c: type, a: hex(off >>> 0) });
   }
   /** Send one PAU1 request and wait for the matching reply. */
   async request(type, off, payload = new Uint8Array(0), ms = 6000) {
@@ -421,7 +444,7 @@ class Paradise {
   async hello(ms = 6000) {
     const r = await this.link.request(HELLO, 0, undefined, ms);
     const p = r.payload; if (p.length !== 44) throw fe('hello');
-    this.info = { edition: p[8], wave: p[9], maxBlock: p[10] | (p[11] << 8), jedec: u32(p, 24), capacity: u32(p, 32), flashError: u32(p, 36) };
+    this.info = { edition: p[8], wave: p[9], maxBlock: p[10] | (p[11] << 8), jedec: u32(p, 24), capacity: u32(p, 32), flashError: u32(p, 36), fastWrite: FAST_UART && !!(u32(p, 40) & CAP_FAST_WRITE), caps: u32(p, 40) };
     // The flash app always reports 1 (Land). The real edition is the ID page in the flash
     // (0xD49000, Tropical/Glacier 0xD29000), read like the Studio reads a ROM (1.3.0).
     try {
@@ -445,9 +468,26 @@ class Paradise {
     return this.info;
   }
   ready() { if (!this.info || this.info.capacity !== FLASH_SIZE || this.info.flashError) throw fe('notReady'); }
+  /** FW_BATCH: the aligned 64 KB block at off in one request; null when the app cannot or frames got lost */
+  async readBlock(off) {
+    if (!FW_BATCH || !this.info || !(this.info.caps & CAP_BATCH_READ) || (off & (BLOCK64 - 1))) return null;
+    const out = new Uint8Array(BLOCK64); let got = 0;
+    try {
+      const end = await this.link.requestBatch(BATCH_READ, off, (f) => {
+        const i = (f.off - off) / SECTOR;
+        if (!f.status && f.payload.length === SECTOR && Number.isInteger(i) && i >= 0 && i < 16) { out.set(f.payload, i * SECTOR); got |= 1 << i; }
+      }, 20000);
+      if (end.status) return null;
+    } catch (e) { if (!(e instanceof TimeoutError)) throw e; await new Promise((r) => setTimeout(r, 300)); this.link.frames = []; return null; }
+    return got === 0xFFFF ? out : null;
+  }
   async read(off, len) {
     const out = new Uint8Array(len), blk = this.block;
     for (let o = 0; o < len; o += blk) {
+      if (FW_BATCH && len - o >= BLOCK64 && !((off + o) & (BLOCK64 - 1))) {
+        const b = await this.readBlock(off + o);
+        if (b) { out.set(b, o); o += BLOCK64 - blk; continue; }
+      }
       let r = null;
       for (let t = 0; t < 5 && !r; t++) {
         try { const x = await this.link.request(READ, off + o, u32le(blk)); if (x.payload.length === blk && !x.status) r = x; }
@@ -458,6 +498,16 @@ class Paradise {
     }
     return out;
   }
+  /** FAST_UART: which of the 16 sectors of the 64 KB block at off differ from img (bit mask) */
+  async compareSectors(img, off, at = off) {
+    const want = new Uint8Array(64);
+    for (let i = 0; i < 16; i++) w32(want, 4 * i, crc32(img, off + i * SECTOR, SECTOR));
+    for (let t = 0; t < 4; t++) {
+      try { const c = await this.link.request(COMPARE_SECTORS, at, want, 15000); if (c.payload.length === 2 && !c.status) return c.payload[0] | (c.payload[1] << 8); }
+      catch (e) { if (!(e instanceof TimeoutError)) throw e; }
+    }
+    throw fe('noCrc', { a: hex(off) });
+  }
   async crc(off, len) {
     for (let t = 0; t < 4; t++) {
       try { const c = await this.link.request(CRC, off, u32le(len), 15000); if (c.payload.length === 4 && !c.status) return u32(c.payload, 0); }
@@ -467,13 +517,16 @@ class Paradise {
   }
   /** Seconds counter of the Paradise (1.3.0 flash app). null if the app is older. */
   async clockRead() {
-    try { const r = await this.link.request(CLOCK_READ, 0, undefined, 2500); if (r.payload.length === 8) return { counter: u32(r.payload, 0), ctrl: u32(r.payload, 4) }; }
+    try { const r = await this.link.request(CLOCK_READ, 0, undefined, 2500); if ((!CLOCK_CHECK || !r.status) && r.payload.length === 8) return { counter: u32(r.payload, 0), ctrl: u32(r.payload, 4) }; }
     catch (e) { if (!(e instanceof TimeoutError)) throw e; }
     return null;
   }
   /** Set the seconds counter. Returns true if the device took it. */
   async clockSet(v) {
-    try { const r = await this.link.request(CLOCK_SET, 0, u32le(v >>> 0), 2500); return r.payload.length === 4 && !r.status && u32(r.payload, 0) - v < 5; }
+    if (MYLAB_GUARD && await this.realMyLab()) throw fe('realMyLab');
+    // 1.7.7 CLOCK_CHECK (as ParaLab 0.2.136): the difference unsigned, a counter below the wanted value is no success
+    if (CLOCK_CHECK && (!Number.isInteger(v) || v < 0 || v > 0xFFFFFFFF)) return false;
+    try { const r = await this.link.request(CLOCK_SET, 0, u32le(v >>> 0), 2500); return r.payload.length === 4 && !r.status && (CLOCK_CHECK ? ((u32(r.payload, 0) - v) >>> 0) < 5 : u32(r.payload, 0) - v < 5); }
     catch (e) { if (!(e instanceof TimeoutError)) throw e; }
     return false;
   }
@@ -498,6 +551,7 @@ class Paradise {
   }
   /** Write single 4 KB sectors (Map address -> data), checked one by one. */
   async writeSectors(map, progress, cancel, guard) {
+    await this.guard();
     this.ready();
     let jobs = [...map.keys()].sort((a, b) => a - b).map((s) => [s, map.get(s)]), extra = 0;
     // test15: with the rescue start on the device, its own table is off while the pages are written, back last
@@ -550,7 +604,8 @@ class Paradise {
    * and compares. test16 (SECTOR_RETRY): a lost answer is asked again (both steps can be repeated without harm), and a
    * flash app that checks the buffer first (status 2: the buffer does not match, nothing written) gets the sector again.
    */
-  async putSector(s, d) {
+  async putSector(s, d, fast = false) {
+    if (MYLAB_GUARD) { if (this.myLabReal === undefined) this.myLabReal = await this.realMyLab(); if (this.myLabReal) throw fe('realMyLab'); }
     const blk = this.block, want = crc32(d, 0, SECTOR);
     const ask = async (type, off, pl, ms) => {
       for (let t = 0; ; t++) {
@@ -558,6 +613,14 @@ class Paradise {
         catch (e) { if (!(SECTOR_RETRY && e instanceof TimeoutError && t < 2)) throw e; }
       }
     };
+    // FAST_UART: one exchange (a lost answer is asked again: the same sector is written once more, no harm). Not for
+    // the header (sector 0) and the rescue start: those keep the checked two-step way, as ParaLab does.
+    if (fast && this.info.fastWrite && s !== 0 && s < RESCUE_OFF) {
+      const c = await ask(WRITE_SECTOR, s, d, 15000);
+      if (c.status || c.payload.length !== 8) throw fe('notAccepted', { a: hex(s) });
+      if (u32(c.payload, 4) || u32(c.payload, 0) !== want) throw fe('differs', { a: hex(s) });
+      return;
+    }
     for (let t = 0; t < (SECTOR_RETRY ? 3 : 1); t++) {
       for (let o = 0; o < SECTOR; o += blk) await ask(WRITE_DATA, s + o, d.subarray(o, o + blk), SECTOR_RETRY ? 5000 : 15000);
       const c = await ask(WRITE_COMMIT, s, u32le(want), 15000);
@@ -576,6 +639,7 @@ class Paradise {
     return (await this.usedSectors(RESCUE_OFF, FLASH_SIZE)).length ? 'busy' : 'free';
   }
   async rescueInstall(block, progress, cancel) {
+    await this.guard();
     const m = new Map(); for (let s = 0; s < BLOCK64; s += SECTOR) m.set(RESCUE_OFF + s, block.subarray(s, s + SECTOR));
     await this.writeSectors(m, progress, cancel);
     if (await this.crc(RESCUE_OFF, BLOCK64) !== crc32(block)) throw fe('rescueFail');
@@ -585,6 +649,7 @@ class Paradise {
    * Returns the cleared sector 0, to be written back with rescueRestore after the restart.
    */
   async rescueTest(app, progress, cancel) {
+    await this.guard();
     this.ready();
     const hdr = await this.read(0, SECTOR), block = rescueBlock(app, hdr);
     if (!block) throw fe('notParadise');
@@ -595,6 +660,7 @@ class Paradise {
     return hdr;
   }
   async rescueRestore(hdr, progress, cancel) {
+    await this.guard();
     this.ready();
     if (String.fromCharCode(...hdr.subarray(0, 8)) !== 'SONIXDEV') throw fe('notParadise');
     await this.writeSectors(new Map([[0, hdr.subarray(0, SECTOR)]]), progress, cancel);
@@ -604,20 +670,43 @@ class Paradise {
   async dump(progress, cancel) {
     this.ready();
     const img = new Uint8Array(FLASH_SIZE);
+    const skip = FAST_READ && this.info && this.info.fastWrite, ff = skip ? new Uint8Array(BLOCK64).fill(0xFF) : null;
     for (let off = 0; off < FLASH_SIZE; off += BLOCK64) {
       if (cancel && cancel()) throw fe('cancelled');
-      img.set(await this.read(off, BLOCK64), off);
+      if (skip) {
+        // FAST_READ: the sectors that differ from an empty one are read, the others are empty
+        const m = await this.compareSectors(ff, 0, off);
+        img.fill(0xFF, off, off + BLOCK64);
+        const b = FW_BATCH && m === 0xFFFF ? await this.readBlock(off) : null;   // a full block: one request
+        if (b) img.set(b, off);
+        else for (let i = 0; i < BLOCK64 / SECTOR; i++) if (m & (1 << i)) img.set(await this.read(off + i * SECTOR, SECTOR), off + i * SECTOR);
+      } else img.set(await this.read(off, BLOCK64), off);
       if (progress) progress('read', off + BLOCK64, FLASH_SIZE);
     }
     return img;
   }
   /** Sectors (4 KB offsets) where the device differs from img, in [from, to). */
+  /* 1.7.7 test19 MYLAB_GUARD: a real My Lab (its own firmware, never written by this Studio) is never written: our
+   * images are for the Paradise board, on a My Lab the buttons and the way back would not work. A device that runs our
+   * My Lab port has the marker "PXML" at 0x1F000C; every device written by this Studio has our rescue start. */
+  async guard() { if (MYLAB_GUARD && (this.myLabReal = await this.realMyLab())) throw fe('realMyLab'); }
+  async realMyLab() {
+    const h = await this.read(0x100000, 8);
+    if (String.fromCharCode(...h.subarray(0, 7)) !== 'SN_FWIN') return false;
+    const m = await this.read(0x1F0000, 0x20), r = await this.read(RESCUE_TAB, 0x20);
+    const port = String.fromCharCode(...m.subarray(12, 16)) === 'PXML';
+    const ours = String.fromCharCode(...r.subarray(0, 8)) === 'SONIXDEV' && u32(r, 0x10) === 0x60000000 + RESCUE_OFF;
+    return !port && !ours;
+  }
   async changed(img, progress, cancel, from = 0, to = FLASH_SIZE) {
     const out = new Set();
     for (let off = from; off < to; off += BLOCK64) {
       if (cancel && cancel()) throw fe('cancelled');
       if (await this.crc(off, BLOCK64) !== crc32(img, off, BLOCK64)) {
-        for (let s = off; s < off + BLOCK64; s += SECTOR) if (await this.crc(s, SECTOR) !== crc32(img, s, SECTOR)) out.add(s);
+        if (this.info && this.info.fastWrite && !(off & (BLOCK64 - 1)) && off + BLOCK64 <= to) {
+          const m = await this.compareSectors(img, off);
+          for (let i = 0; i < BLOCK64 / SECTOR; i++) if (m & (1 << i)) out.add(off + i * SECTOR);
+        } else for (let s = off; s < off + BLOCK64; s += SECTOR) if (await this.crc(s, SECTOR) !== crc32(img, s, SECTOR)) out.add(s);
       }
       if (progress) progress('compare', off + BLOCK64 - from, to - from);
     }
@@ -631,6 +720,7 @@ class Paradise {
     if (img.length !== FLASH_SIZE) throw fe('size');
     if (String.fromCharCode(...img.subarray(0, 8)) !== 'SONIXDEV') throw fe('notParadise');
     this.ready();
+    await this.guard();
     let image = img, notes = [], kept = 0, changed = null, rescue = false, moves = null;
     if (PARA_RESCUE && opts.rescueApp) {   // test13: the rescue start goes along (first), when 0xFF0000 is free
       let r = withRescue(image, opts.rescueApp);
@@ -698,7 +788,7 @@ class Paradise {
         const ff = new Uint8Array(SECTOR).fill(0xFF);
         await this.putSector(0, ff);
       }
-      await this.putSector(s, image.subarray(s, s + SECTOR));
+      await this.putSector(s, image.subarray(s, s + SECTOR), true);
       written++;
       if (progress) progress('write', i + 1 - start, order.length - start);
     }
@@ -720,10 +810,35 @@ function sectorOrder() {
 }
 
 /** Open the device: talk to the flash app, or load it first from the download screen. */
+/* FAST_BAUD: ask the flash app for 921600 and check it; back to 460800 if the adapter cannot */
+async function speedUp(link, dev, io, opts) {
+  if (!FAST_BAUD || opts.noFastBaud || !io.setBaud || io.baud === BAUD2 || !dev.info || !(dev.info.caps & CAP_BAUD)) return false;
+  let r; try { r = await link.request(SET_BAUD, 0, u32le(BAUD2_DIV), 1500); } catch (e) { if (!(e instanceof TimeoutError)) throw e; return false; }
+  if (r.status) return false;
+  await sleep(30); await io.setBaud(BAUD2); link.clear();
+  for (let t = 0; t < 2; t++) { try { await dev.hello(1000); return true; } catch (e) { if (!(e instanceof TimeoutError)) throw e; } }
+  await io.setBaud(BAUD); link.clear();
+  const end = Date.now() + 12000 * (opts.timeScale || 1);
+  for (;;) {
+    try { await dev.hello(1500); return false; }
+    catch (e) { if (!(e instanceof TimeoutError) || Date.now() > end) throw e; }
+  }
+}
 async function connect(io, appImage, opts = {}, status) {
+  const r = await connectSlow(io, appImage, opts, status);
+  try { r.fast = await speedUp(r.dev.link, r.dev, io, opts); } catch (e) { throw fe('appSilent'); }
+  return r;
+}
+async function connectSlow(io, appImage, opts, status) {
   const link = new Link(io, opts), dev = new Paradise(link);
   try { await dev.hello(2500); return { dev, loaded: false }; }
   catch (e) { if (!(e instanceof TimeoutError)) throw e; }
+  // FAST_BAUD: the flash app may still be fast from an earlier connection
+  if (FAST_BAUD && io.setBaud && !opts.noFastBaud) {
+    await io.setBaud(BAUD2); link.clear();
+    try { await dev.hello(1500); return { dev, loaded: false }; } catch (e) { if (!(e instanceof TimeoutError)) throw e; }
+    await io.setBaud(BAUD); link.clear();
+  }
   if (!(await probe(link))) {
     /* 1.7.3 CONN_DIAG: say whether anything came in at all (driver or cable) or only unreadable bytes */
     if (CONN_DIAG && io.rx !== undefined) throw fe(io.rx === 0 ? 'noData' : 'garbled', { n: io.rx, h: io.rxHead });
@@ -764,8 +879,13 @@ function t18SameGrown(d, dc, n, nc) {
   return eq(8, 4) && eq(16, 256) && eq(272, 2 * nd) && (nn === nd ? eq(272, 128) : true);
 }
 const NEON_HI = true;
+/* 1.7.7 test15 MYLAB_KEEP: a device with the My Lab firmware (ParamixMyLab) has no Paradise save: nothing of it is kept
+ * when a Paradise ROM goes on (its flash app reports an edition anyway) */
+const MYLAB_KEEP = true, MYLAB_GUARD = true;
 function keepPlan(F, E, menu, opts = {}) {
   return async (dev, img, changed, moves) => {
+    if (MYLAB_KEEP && String.fromCharCode(...(await dev.read(0x100000, 8)).subarray(0, 7)) === 'SN_FWIN' && String.fromCharCode(...img.subarray(0x100000, 0x100007)) !== 'SN_FWIN')
+      return { image: img, notes: [note('noteMyLab')], kept: 0, protectedSectors: [] };
     const ed = F.edition(img);
     if (!ed) throw fe('unknownEd');
     // 1.6.6: Land/Water/Sky and Tropical/Glacier are the same firmware; the edition ID page only follows the
@@ -837,7 +957,8 @@ function keepPlan(F, E, menu, opts = {}) {
       if (same) ranges.push([so, so + 0x2000]); else { ranges.push([so + 0x1000, so + 0x2000]); notes.push(note('noteEmu')); }
     } else if (kind === 2 && dkind === 2 && !t7i && !t7d && !t18i && !t18d && u32(img, 0xA0140) !== 0x31584D50 && u32(view, 0xA0140) !== 0x31584D50) {
       // same firmware layout (offset, size, save area, device, block map); the program version may differ
-      const same = view.subarray(0xA0148, 0xA0140 + 24 + 128).every((v, i) => v === img[0xA0148 + i]);
+      const farW = (b) => u32(b, 0xA0144) >= 6 ? [u32(b, 0xA0140 + 164), u32(b, 0xA0140 + 168)] : [0, 0];   // 1.7.7 MAIN_FAR
+      const same = view.subarray(0xA0148, 0xA0140 + 24 + 128).every((v, i) => v === img[0xA0148 + i]) && farW(view)[0] === farW(img)[0] && farW(view)[1] === farW(img)[1];
       if (!same && opts.emuSess && u32(view, 0xA0150) === u32(img, 0xA0150) && u32(view, 0xA0154) === u32(img, 0xA0154)) {
         // 1.7.6 DLC_KEEP: the guest with the device's save is in the new image (other layout); the run state stays
         const so = u32(img, 0xA0150); ranges.push([so, so + 0x50000]);
@@ -847,6 +968,8 @@ function keepPlan(F, E, menu, opts = {}) {
         const end = u32(img, 0xA0144) >= 3 ? Math.min(u32(img, 0xA0140 + 152), 0xD48000) : gOff + gLen;
         ranges.push([0xC0000, 0x110000], [gOff, Math.max((gOff + gLen + 0xFFF) & ~0xFFF, end)]);
         guestR.push([gOff, Math.max((gOff + gLen + 0xFFF) & ~0xFFF, end)]);
+        const [fo, fk] = farW(img);
+        if (fk >= 16 && fk < 128 && fo >= 0xF00000) { let n = 0; for (let b = 0; b < 128; b++) { const k = img[0xA0158 + b]; if (k !== 0xFF && k !== 0xFE && k >= fk) n = Math.max(n, k - fk + 1); } if (n) { ranges.push([fo, fo + (n << 16)]); guestR.push([fo, fo + (n << 16)]); } }   // the far blocks the pet wrote
       } else notes.push(note('noteEmu'));
     }
     if (kind === 1 && dkind === 1) ranges.push([0x10E000, 0x110000]);
@@ -1040,10 +1163,10 @@ function rxCount(io, v) {
 /** Web Serial transport (Chrome, Edge). */
 async function serialOpen(port) {
   await port.open({ baudRate: BAUD, bufferSize: 1 << 16 });
-  const writer = port.writable.getWriter();
-  const io = { onData: null, closed: false, rx: 0, rxHead: '' };
-  let reader = null, stop = false;
-  (async () => {
+  let writer = port.writable.getWriter();
+  const io = { onData: null, closed: false, rx: 0, rxHead: '', baud: BAUD };
+  let reader = null, stop = false, loop = null;
+  const run = () => (async () => {
     // a buffer overrun, framing or parity error ends the reader but not the port: take a new one (1.5.6)
     while (!stop && port.readable) {
       reader = port.readable.getReader();
@@ -1052,13 +1175,22 @@ async function serialOpen(port) {
       try { reader.releaseLock(); } catch (e) {}
       if (stop) break;
     }
-    io.closed = true;
+    if (stop) io.closed = true;
   })();
+  loop = run();
   io.write = (d) => writer.write(d);
+  // FAST_BAUD: the same port at another speed (closed and opened again, the reader starts anew)
+  io.setBaud = async (b) => {
+    if (b === io.baud) return;
+    stop = true; try { await reader.cancel(); } catch (e) {} try { await loop; } catch (e) {}
+    try { writer.releaseLock(); } catch (e) {} try { await port.close(); } catch (e) {}
+    await port.open({ baudRate: b, bufferSize: 1 << 16 });
+    writer = port.writable.getWriter(); stop = false; io.baud = b; io.closed = false; loop = run();
+  };
   io.close = async () => { stop = true; try { await reader.cancel(); } catch (e) {} try { reader.releaseLock(); } catch (e) {} try { writer.releaseLock(); } catch (e) {} try { await port.close(); } catch (e) {} };
   return io;
 }
 
-root.ParamixFlash = { linkKey: LINK_KEY, rescueBlock, withRescue, batPic, batText, batFor, t18Relocate, RESCUE_OFF, PARA_RESCUE, connect, keepPlan, Link, Paradise, serialOpen, embedded, buildPdlo, crc32, sectorOrder, EDITIONS, FLASH_SIZE, BAUD, TimeoutError };
+root.ParamixFlash = { FAST_BAUD, BAUD2, linkKey: LINK_KEY, rescueBlock, withRescue, batPic, batText, batFor, t18Relocate, RESCUE_OFF, PARA_RESCUE, connect, keepPlan, Link, Paradise, serialOpen, embedded, buildPdlo, crc32, sectorOrder, EDITIONS, FLASH_SIZE, BAUD, TimeoutError };
 if (typeof module !== 'undefined') module.exports = root.ParamixFlash;
 })(typeof window !== 'undefined' ? window : globalThis);

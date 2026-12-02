@@ -31,8 +31,8 @@ the device over a UART dongle.
 - **Neon Planets (1.7.6):** menu with items, Tamapoints and Tama, programs in the menu, saves, own characters
   for its planets Cosmic, New Tama and Tama. It switches its planets itself, so there is no field switch.
 - **Menu:** an on-device menu with several saves (each on a field of your
-  choice), items in the bag, Tamapoints and changes to the Tama (level, care,
-  character).
+  choice), items in the bag, Tamapoints and changes to the Tama (level, look,
+  care, progress).
 - **Save editor:** change level, character and care of a Paradise save
   (a .tamasave or the save inside the loaded ROM).
 - **Characters:** export every character as an image sheet, edit it in any paint
@@ -433,7 +433,7 @@ import as .eep in the tab "Save". Games that need a lot of computing run slower 
 Under "Device" the Studio can play a second Paradise over the dongle, so one device is enough for a playdate.
 The Paradise runs its normal game (no flash app). "Connect" above is not needed for it.
 
-1. Choose the edition the visitor comes from (Land, Water, Sky, Jade Forest, Tropics, Glacier), "Start", pick the dongle.
+1. Choose the edition the visitor comes from (Land, Water, Sky, Jade Forest, Tropics, Glacier, Neon Planets), "Start", pick the dongle.
 2. On the Paradise: planet menu, CONNECTION, PLAYDATE, then B.
 
 The visitor is a copy of your own Tama (its picture comes from your device, the Studio has no game data); only
@@ -443,6 +443,14 @@ characters want two other colours there. Whether the secret character then comes
 Protocol: GMMan's tama-para-research (TCP over UART, 460800 baud), code in `src/visit.js`. The Studio
 answers as the device that was asked (the Paradise presses B), never breeds (it answers BREED 0).
 Checked on the PC with the emulated Land against the Studio in the browser (Sky, Water, Jade Forest).
+
+Visitor, breeding and gifts (1.7.7, switch `VIS_PICK`): with a ROM loaded the visitor can also be any of its
+characters (kids, teens, adults). The Studio builds that character's ghost from the ROM into the package the Paradise
+sent (pictures, poses from the frame table, names, stage, rank; the shadow and other effects keep the receiving
+Paradise's numbers). A chosen visitor comes fed and happy; with "Accept breeding" it answers BREED 1 and counts as an
+old friend (level 4), so from the second playdate on two adults can breed (result 4, SYNC 2 after the animation).
+"Gift" exchanges a gift (CONNECTION, GIFTS, then B; pick a gift on the Paradise and press B again): capabilities,
+its item number, an ECHO, our item number from the loaded ROM. Checked in the emulator with Neon Planets and Land.
 
 ### Battery (1.6.9)
 Battery saving (1.6.9, switch `CLK_ECO`, `emu/src/emu/eco.h`): with the screen off T7Emu, V1Emu and V3Emu lower the
@@ -561,6 +569,10 @@ to the end first.
   1 MB less, P's 1.65 MB, 4U+ 1.45 MB, Plus Color 1.75 MB; in the simulation the same pictures and load as before.
 - A save that ran for a long time (1.7.4, `BIG_LZ`): when its blocks do not fit unpacked (a P's or 4U with
   92 written blocks), the cold blocks are packed anyway, also without "Pack the firmware".
+- Far blocks (1.7.7, `MAIN_FAR`): when a save does not fit unpacked beside the Paradise firmware with at least 40
+  spare pages, its last blocks go behind the Paradise's save (0xF00000 up to 0xFEFFFF, the Paradise never writes
+  there). Settings version 6 holds where they lie (`far_off`, `far_k` at +164/+168). Only when that does not suffice
+  are a few cold blocks packed. An older TamaEmu with too few spare pages is placed anew on saving (`SPARE_FIX`).
 - Without the Paradise (1.7.2, `CLEAN_ROM`): second switch under "Start device". No Paradise code is left:
   the load table at 0 starts the menu directly (not encrypted), the menu sets up the hardware itself, has its own
   clock (SETTINGS, CLOCK; first start asks for it; sector "PMXK" at 0x0C0000) and passes the time to the programs.
@@ -605,6 +617,21 @@ The menu itself, while the screen is dark, sleeps deeply until a key or the whee
   ROM that already has them, untick it to take the extra fields out again
   (the device must be on one of the own fields).
 - Game menu Fields: all fields from level 4 in the game's own field menu.
+- With all 6 fields (1.7.7, by ZW Cai from ParaLab, switch `SIX_PL` in build.js): adults move to every field, outdoor
+  toys and Clean Poop work in all six, the lab menu lists all ten games, the shop sells the Land, Water and Sky
+  recipes, and the game's Tama File browses all six regions (helper `six/src/book.s`, placed in the stub page; its
+  bits for Land, Water and Sky lie at 0xF80 (opened) and 0xF8C (seen) of the settings block). An older six-field ROM
+  gets these parts when saved again.
+- AUTO CARE (1.7.7, by ZW Cai from ParaLab, `CARE_AUTO`): with "Change Tama" the Studio hooks the game's care tick
+  (`feld/src/stub/paradise_care.S`, `feld/src/feld/paradise_care_game.c`, placed at the top of the stub page). In the
+  menu TAMA, CARE, AUTO CARE switches it on: the Tama stays fed, happy, healthy and clean, poop is cleared. The mark
+  lies at 0xFC8 of the settings block. Land, Water, Sky, Jade Forest, Tropical, Glacier and Neon Planets.
+- AUTO CARE in the emulators (1.7.7, switch `AUTO_CARE` in each build.sh): a line under FULL CARE in the emulator's
+  settings (wheel short). While on, the emulator does what FULL CARE does, but only what is missing: TamaEmu from its
+  clock tick (options bit 2, kept on the device; iD L and Plus Color also heal), T18Emu every 2 s (options bit 2;
+  hunger, mood, illness, calls), T7Emu (settings byte r4), V1Emu and V3Emu (new settings byte) every 2 s (hunger and
+  happy). TamaEmu needed room in its 64 KB: its libc is built with -Oz (memcpy the same, the memset aliases become tail
+  calls).
 - Sky as 4th field (Jade Forest): tick "Sky as 4th field". Jade Forest
   already has everything of Sky, no second ROM is needed.
 - Planet to match the field: on by default. Land, Water and Sky then show
@@ -617,6 +644,8 @@ The menu itself, while the screen is dark, sleeps deeply until a key or the whee
   again; items the game holds with amount 0 (eaten up) are not shown (switch `BAG_DEL`).
 - Tamapoints: set digit by digit.
 - Change Tama: level, care (fed, happy, healthy) and the character.
+- LOOK: body, eyes, colour and age with a live picture; the game draws the new look.
+- PROGRESS: open or lock all Tama files, complete or reset all missions, open all planets (Neon Planets).
 - TamaEmu or DOOM, when built in, is the last entry of the same menu.
 
 ### Device (read and write over UART)

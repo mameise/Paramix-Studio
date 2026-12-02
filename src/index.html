@@ -293,6 +293,17 @@ footer .legal { max-width: 760px; margin: 6px auto 0; }
       <label class="check"><input type="checkbox" id="devKeep" checked> <span data-t="devKeep"></span></label>
       <button class="btn small" id="btnDevStop" data-t="devStop" hidden></button>
     </div>
+    <div class="tools" id="mlBox" hidden>
+      <button class="btn small" id="btnMlOpen" data-t="mlOpen"></button>
+      <input type="file" id="mlFile" accept=".bin" hidden>
+      <button class="btn small primary" id="btnMlWrite" data-t="mlWrite" disabled></button>
+      <button class="btn small" id="btnMlSave" data-t="mlSave" disabled></button>
+      <button class="btn small" id="btnMlProg" data-t="mlProg" disabled hidden></button>
+      <input type="file" id="mlProgFile" multiple hidden>
+      <button class="btn small" id="btnMlProgClear" data-t="mlProgClear" hidden></button>
+      <span class="hint" id="mlProgs"></span>
+      <span class="hint" id="mlInfo" data-t="mlHint"></span>
+    </div>
     <div class="tools" id="rescueResume" hidden>
       <button class="btn small primary" id="btnResume" data-t="resResume"></button>
     </div>
@@ -305,13 +316,23 @@ footer .legal { max-width: 760px; margin: 6px auto 0; }
       <button class="btn small" id="btnSaveWrite" data-t="devSaveWrite" disabled></button>
       <span class="hint" data-t="devSaveHint"></span>
     </div>
+    <div class="tools" id="clkBox" hidden>
+      <button class="btn small" id="btnClkRead" data-t="clkRead" disabled></button>
+      <button class="btn small" id="btnClkSync" data-t="clkSync" disabled></button>
+      <input type="datetime-local" id="clkIn" min="2025-01-01T00:00" max="2099-12-31T23:59" disabled>
+      <button class="btn small" id="btnClkSet" data-t="clkSet" disabled></button>
+    </div>
     <div class="flash"><span class="seg emu" id="devBar" style="width:0"></span></div>
     <p class="emustat" id="devStat"></p>
     <div id="visitBox">
       <h4 class="subhead" data-t="visTitle"></h4>
       <p class="hint" data-t="visHint" style="white-space:pre-line"></p>
       <div class="tools">
+        <select id="visMode"></select>
         <select id="visEd"></select>
+        <select id="visWho"></select>
+        <select id="visGift" hidden></select>
+        <label class="check" id="visBreedL" hidden><input type="checkbox" id="visBreed"> <span data-t="visBreed"></span></label>
         <button class="btn small primary" id="btnVis" data-t="visStart"></button>
       </div>
       <p class="emustat" id="visStat"></p>
@@ -685,6 +706,9 @@ __SIX__
 </script>
 <script>
 __FLASH__
+</script>
+<script>
+__MYLAB__
 </script>
 <script>
 __SAVES__

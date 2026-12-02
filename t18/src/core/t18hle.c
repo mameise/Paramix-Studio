@@ -25,6 +25,9 @@ static struct {
     uint8_t toff, kind, cnt, rec;    /* table offset, form, layer count and first record in the list */
     uint32_t sp, lr, a0, a1, a2, a3; /* the call in progress */
     uint16_t idx; uint8_t y, x, on;
+#ifdef T18_HLE_KEYFAST
+    uint16_t fpx;                    /* T18_HLE_KEYFAST: pixel budget (in the padding) */
+#endif
 } hv;
 static int32_t hf_hit;
 /* share of the firmware's cycles a native fill is charged with, in 1/16 (16 = as the firmware's code) */
@@ -32,6 +35,24 @@ static int32_t hf_hit;
 #define T18_HLE_Q 16u
 #endif
 uint32_t t18_hle_q = T18_HLE_Q;
+#ifdef T18_HLE_KEYFAST
+/* 1.7.7 T18_HLE_KEYFAST (rule from the T21Emu 0.9.18): after a key change the fill is charged cheaply (1/16 of the
+ * firmware's cycles) for at most 32768 pixels (two full pictures) within 400 ms, so menus answer at once. Otherwise
+ * as the firmware (t18_hle_q): animations without their own clock keep their speed. */
+#define T18_HLE_QFAST 1u
+#define T18_HLE_FAST_PX 32768u
+#define T18_HLE_FAST_MS 400u
+/* the hole is full: the pixel budget sits in the padding of hv (hv.fpx), the end of the window as the low 32 bits
+ * of the cycle count (400 ms are far below 2^31 cycles) */
+uint32_t t18_hle_fast_till;
+void t18_hle_key(arm7_t *c, uint32_t cyc_per_ms)
+{ hv.fpx = (uint16_t)T18_HLE_FAST_PX; t18_hle_fast_till = (uint32_t)c->cycles + cyc_per_ms * T18_HLE_FAST_MS; }
+static inline int hle_fast(arm7_t *c) { return hv.fpx && (int32_t)(t18_hle_fast_till - (uint32_t)c->cycles) > 0; }
+/* in the fast window also the firmware's small rectangle routine (menu titles, name bubble: raw palette numbers into
+ * the picture, the per-pixel routine for each point) natively; outside it, it runs as the firmware. It sits 0xA6
+ * before the fill in all 9 firmwares, checked by its code before each use. The per-pixel routine itself is left to
+ * the translator: its other callers are few (measured in the menus), and a stop at it would cost on every call. */
+#endif
 volatile uint32_t t18_hle_done;   /* fills finished (T18_PRES_FILL in main.c: a finished picture goes out) */
 int t18_hle_busy(void) { return hv.on; }
 /* guest byte reads (images in the flash, tables in the SRAM): one copy of rd8, not one per use */
@@ -273,6 +294,11 @@ HLE_OPT static int t18_hle_fill(arm7_t *c, uint64_t target)
     if (c->watch || n > T18_HLE_MAXL) return 0;
     const uint16_t *hc = HCT[hv.kind - 1u];
     uint32_t mult = c->cyc_mult, cyc = 0;
+#ifdef T18_HLE_KEYFAST
+    uint32_t q = hle_fast(c) ? T18_HLE_QFAST : t18_hle_q;
+#else
+    uint32_t q = t18_hle_q;
+#endif
     if (!(hv.on && hv.sp == c->r[13] && hv.lr == c->r[14] && hv.a0 == c->r[0] && hv.a1 == c->r[1] && hv.a2 == c->r[2] && hv.a3 == c->r[3])) {
         if (c->r[3] >= 255u || (c->r[1] & 0xFFu) == 255u) return 0;   /* would run forever in the firmware too */
         hv.sp = c->r[13]; hv.lr = c->r[14]; hv.a0 = c->r[0]; hv.a1 = c->r[1]; hv.a2 = c->r[2]; hv.a3 = c->r[3];
@@ -311,9 +337,12 @@ HLE_OPT static int t18_hle_fill(arm7_t *c, uint64_t target)
 #endif
             if (fp) *fp++ = (uint16_t)px; else wr16(c, fb + (idx << 1), px);
             idx = (idx + 1u) & 0xFFFFu; x = (x + 1u) & 0xFFu;
-            if (HF_SLICE && x <= x1 && c->cycles + (uint64_t)((cyc * t18_hle_q) >> 4) * mult >= target) {
+#ifdef T18_HLE_KEYFAST
+            if (q == T18_HLE_QFAST && hv.fpx) hv.fpx--;
+#endif
+            if (HF_SLICE && x <= x1 && c->cycles + (uint64_t)((cyc * q) >> 4) * mult >= target) {
                 hv.y = (uint8_t)y; hv.x = (uint8_t)x; hv.idx = (uint16_t)idx;
-                c->cycles += (uint64_t)((cyc * t18_hle_q) >> 4) * mult;
+                c->cycles += (uint64_t)((cyc * q) >> 4) * mult;
                 return 1;
             }
         }
@@ -332,12 +361,46 @@ HLE_OPT static int t18_hle_fill(arm7_t *c, uint64_t target)
 #ifdef T18_HLE_LOG
     { extern void t18_hle_log(arm7_t *, uint32_t, uint32_t, uint32_t, uint32_t); t18_hle_log(c, hv.a0, hv.a1, hv.a2, hv.a3); }
 #endif
-    c->cycles += (uint64_t)((cyc * t18_hle_q) >> 4) * mult;
+    c->cycles += (uint64_t)((cyc * q) >> 4) * mult;
     uint32_t lr = c->r[14];
     c->r[0] = lr; c->r[15] = lr & ~1u;
     if (!(lr & 1u)) c->cpsr &= ~ARM7_T;
     return 1;
 }
+
+#ifdef T18_HLE_KEYFAST
+static inline void hle_ret(arm7_t *c)
+{ uint32_t lr = c->r[14]; c->r[15] = lr & ~1u; if (!(lr & 1u)) c->cpsr &= ~ARM7_T; }
+/* 1: done natively (the fast window after a key), 0: the firmware's code runs */
+int t18_hle_fast2(arm7_t *c)
+{
+    if (!hle_fast(c) || c->watch || t18_hle_pc == 1u || hv.on) return 0;   /* hv.on: a fill is between slices */
+    const uint8_t *L = sp_(hv.L), *R0 = L + hv.rec;
+    uint32_t n = L[hv.cnt], cyc = 0, pc = c->r[15];
+    if (n > T18_HLE_MAXL) return 0;
+    const uint16_t *hc = HCT[hv.kind - 1u];
+    if (pc == t18_hle_pc - 0xA6u) {
+        const uint8_t *rp = sp_(pc);
+        if (g32(rp) != 0x465FB5F0u || g32(rp + 4) != 0x464D4656u || g32(rp + 8) != 0xB4F04644u || g32(rp + 12) != 0x4682B085u
+            || g16(rp + 16) != 0x468Bu || (g16(rp + 0x50) & 0xF800u) != 0xF000u || bl_tgt(pc + 0x50u) != bl_tgt(t18_hle_pc + 0xB0u)
+            || (g16(rp + 0x30) & 0xFF00u) != 0x4F00u) return 0;
+        uint32_t y = c->r[0], y1 = c->r[1], x0 = c->r[2], x1 = c->r[3];
+        if (y1 >= 255u || x1 >= 255u || x0 > 255u) return 0;   /* would wrap in the firmware: its code */
+        uint32_t fb = rd32a(c, lit(pc + 0x30u)), idx = (x0 + (y << 7)) & 0xFFFFu, adj = (x0 - x1 + 127u) & 0xFFFFu;
+        uint32_t fbp = rd32a(c, hv.fbv);
+        for (; y <= y1; y = (y + 1u) & 0xFFu) {
+            for (uint32_t x = x0; x <= x1; x++) {
+                wr16(c, fb + (idx << 1), pixel_all(c, R0, n, x, y, fbp, &cyc, hc));
+                idx = (idx + 1u) & 0xFFFFu; cyc += 60u; if (hv.fpx) hv.fpx--;
+            }
+            idx = (idx + adj) & 0xFFFFu;
+        }
+    } else return 0;
+    c->cycles += (uint64_t)((cyc * T18_HLE_QFAST) >> 4) * c->cyc_mult;
+    hle_ret(c);
+    return 1;
+}
+#endif
 
 /* find the fill routine in the guest's SRAM (the firmware copies its code there); 1 when found */
 HLE_COLD int t18_hle_find(void)

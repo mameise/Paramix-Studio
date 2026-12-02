@@ -198,17 +198,58 @@ function paraPetSet(save, edition, ch) {
   return Object.assign({}, save, { pages });
 }
 
+// ---------------------------------------------------------------- game clock (1.7.7 DEV_CLOCK, as ParaLab 0.2.58)
+/* The settings block holds the clock base (+0x0C days since 2025-01-01, +0x10 seconds of the day) and the calendar
+ * of the last save (+0x1C six u16: year, month, day, hour, minute, second). Time now = base + RTC seconds counter. */
+const DEV_CLOCK = true;
+const CLOCK_EPOCH = Date.UTC(2025, 0, 1) / 1000, CLOCK_LIMIT = Date.UTC(2100, 0, 1) / 1000, DAY_S = 86400;
+function calFields(d) { return [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()]; }
+function savedCal(p) {
+  const f = []; for (let i = 0; i < 6; i++) f.push(u16(p, 0x1C + 2 * i));
+  const d = new Date(Date.UTC(f[0], f[1] - 1, f[2], f[3], f[4], f[5]));
+  return calFields(d).every((v, i) => v === f[i]) ? d.getTime() / 1000 : NaN;
+}
+/** { now, saved, counter } in seconds (local time as UTC) or null. rtc: { counter, ctrl } of the device. */
+function gameClock(p, rtc) {
+  if (!DEV_CLOCK || !p || !rtc || (rtc.ctrl & 0x87) !== 0x80) return null;
+  const days = u32(p, 0x0C), sec = u32(p, 0x10), base = CLOCK_EPOCH + days * DAY_S + sec, now = base + rtc.counter, saved = savedCal(p);
+  if (!Number.isFinite(saved) || sec >= DAY_S || base >= CLOCK_LIMIT || now >= CLOCK_LIMIT || saved < CLOCK_EPOCH || saved > now + DAY_S || now - saved > 366 * DAY_S) return null;
+  return { now, saved, counter: rtc.counter };
+}
+/** Settings block with the clock moved to target (seconds, local time as UTC), sealed; null when out of range. */
+function changeGameClock(p, clock, target) {
+  const base = target - clock.counter - CLOCK_EPOCH, saved = target - (clock.now - clock.saved);
+  if (!Number.isInteger(target) || base < 0 || target >= CLOCK_LIMIT || saved < CLOCK_EPOCH || saved >= CLOCK_LIMIT) return null;
+  const o = Uint8Array.from(p);
+  w32(o, 0x0C, Math.floor(base / DAY_S)); w32(o, 0x10, base % DAY_S);
+  calFields(new Date(saved * 1000)).forEach((v, i) => { o[0x1C + 2 * i] = v & 255; o[0x1D + 2 * i] = v >>> 8; });
+  const c = crc16arc(o, 4, PAGE); w32(o, 0, c | ((~c & 0xFFFF) << 16));
+  return o;
+}
+/** Pages to write for a changed settings block (copy first, then the main page; Neon: its page of the ring). */
+function clockPlan(edition, at, p) {
+  if (NEON_SAVE && family(edition) === 'neon') return new Map([[at, p]]);
+  return new Map([[SET_B, p.slice()], [SET_A, p]]);
+}
+
 // ---------------------------------------------------------------- TamaEmu
 const APP_CFG = 0xA0140, PMXC = 0x43584D50, PG_MAGIC = 0x50584D50, PG_MAX = 64;
+const PG_BIG = true, PG_CAP = PG_BIG ? 200 : 64;   // 1.7.7 test31: as emu.js and state.c
 const KINDS = { 0: { dev: 'pc', size: 0x400000, app: 'plus-color' }, 1: { dev: 'idl', size: 0x800000, app: 'idl' },
   2: { dev: 'ps', size: 0x800000, app: 'ps' }, 3: { dev: '4u', size: 0x800000, app: '4u' }, 4: { dev: '4u-plain', size: 0x800000, app: '4u-plain' } };
+/* 1.7.7 MAIN_FAR (as emu.js): version 6, blocks k >= farK lie at farOff */
+function farCfg(sec, c, v) {
+  if (v < 6) return {};
+  const fo = u32(sec, c + 164), fk = u32(sec, c + 168);
+  return fk >= 16 && fk < 128 && fo >= 0xF00000 && fo < 0xFF0000 ? { farOff: fo, farK: fk } : {};
+}
 /** Settings block of the emulator in an image (or the 4 KB sector at 0xA0000). */
 function emuCfg(sec, base = 0xA0000) {
   const c = APP_CFG - base;
   if (u32(sec, c) !== PMXC) return null;
   const v = u32(sec, c + 4), kind = u32(sec, c + 20);
   if (!KINDS[kind]) return null;
-  return { version: v, guestOff: u32(sec, c + 8), guestSize: u32(sec, c + 12), saveOff: u32(sec, c + 16), kind, map: sec.slice(c + 24, c + 152), spareEnd: v >= 3 ? u32(sec, c + 152) : 0, lzOff: v >= 5 ? u32(sec, c + 160) : 0, ...KINDS[kind] };
+  return { version: v, guestOff: u32(sec, c + 8), guestSize: u32(sec, c + 12), saveOff: u32(sec, c + 16), kind, map: sec.slice(c + 24, c + 152), spareEnd: v >= 3 ? u32(sec, c + 152) : 0, lzOff: v >= 5 ? u32(sec, c + 160) : 0, ...farCfg(sec, c, v), ...KINDS[kind] };
 }
 /**
  * Guest flash (the .sav of the TamaEmu app) from the packed firmware and the spare pages.
@@ -241,7 +282,7 @@ async function emuGuestAsync(read, cfg, progress) {
     let k = cfg.map[b];
     if (k === 0xFF) continue;
     if (k === 0xFE) k = b;
-    out.set(new Uint8Array(await read(cfg.guestOff + (k << 16), 0x10000)), b << 16);
+    out.set(new Uint8Array(await read(cfg.farK && k >= cfg.farK ? cfg.farOff + ((k - cfg.farK) << 16) : cfg.guestOff + (k << 16), 0x10000)), b << 16);
     if (progress) progress('read', ++done, todo);
   }
   // 1.7.3 GUEST_LZ: the packed cold blocks (LZ4 parts of 1 KB, see emu.js lzPack)
@@ -263,13 +304,17 @@ async function emuGuestAsync(read, cfg, progress) {
     const lo = (cfg.guestOff + cfg.guestSize + 0x1FFF) & ~0x1FFF, hi = cfg.spareEnd & ~0x1FFF;
     if (hi >= lo + 0x4000) {
       const data = lo + 0x2000; let n = (hi - data) >> 13; if (n > PG_MAX) n = PG_MAX;
-      const t = new Uint8Array(await read(lo, 16 + 2 * PG_MAX + 20));
+      // 1.7.7 test31 PG_BIG: the program takes up to PG_CAP pages where the room holds them (entries 64.. behind the
+      // LZ_GONE words); a table of 64 is as before
+      const room = (hi - data) >> 13, ent = (i) => i < PG_MAX ? 16 + 2 * i : 16 + 2 * PG_MAX + 20 + 2 * (i - PG_MAX);
+      const t = new Uint8Array(await read(lo, PG_BIG ? ent(PG_CAP) : 16 + 2 * PG_MAX + 20));
+      if (PG_BIG && u32(t, 4) > PG_MAX && u32(t, 4) === Math.min(PG_CAP, room)) n = u32(t, 4);
       let x = (PG_MAGIC ^ Math.imul(n, 0x9E3779B1)) >>> 0;
-      for (let i = 0; i < PG_MAX; i++) x = (((x << 5) | (x >>> 27)) ^ u16(t, 16 + 2 * i)) >>> 0;
+      for (let i = 0; i < Math.max(n, PG_MAX); i++) x = (((x << 5) | (x >>> 27)) ^ u16(t, ent(i))) >>> 0;
       if (u32(t, 0) === PG_MAGIC && u32(t, 4) === n && u32(t, 8) === x) {
         lzGoneApply(t, 16 + 2 * PG_MAX, out, cfg.size);   // 1.7.3 test21 LZ_GONE: packed blocks the pet erased
         for (let i = 0; i < n; i++) {
-          const v = u16(t, 16 + 2 * i);
+          const v = u16(t, ent(i));
           if (v === 0xFFFF || (v << 13) >= cfg.size) continue;
           if (cfg.map[(v << 13) >> 16] !== 0xFF) continue;          // only blocks that are empty in the firmware
           out.set(new Uint8Array(await read(data + (i << 13), 0x2000)), v << 13);
@@ -319,6 +364,6 @@ function t7SaveIn(img, save, base = 0xC0000) {
   return out;
 }
 
-root.ParamixSaves = { setOf, setAddrs, paraSettings, paraPet, paraPetSet, paraWrite, t7SaveOut, t7SaveIn, t7SaveCheck, T7_EE, idPage, region, family, settingsOk, crc16arc, paraFromImage, paraEncode, paraDecode, paraCheck, paraClock, emuCfg, emuGuestAsync, lzGoneApply, KINDS };
+root.ParamixSaves = { DEV_CLOCK, gameClock, changeGameClock, clockPlan, setOf, setAddrs, paraSettings, paraPet, paraPetSet, paraWrite, t7SaveOut, t7SaveIn, t7SaveCheck, T7_EE, idPage, region, family, settingsOk, crc16arc, paraFromImage, paraEncode, paraDecode, paraCheck, paraClock, emuCfg, emuGuestAsync, lzGoneApply, KINDS };
 if (typeof module !== 'undefined') module.exports = root.ParamixSaves;
 })(typeof window !== 'undefined' ? window : globalThis);

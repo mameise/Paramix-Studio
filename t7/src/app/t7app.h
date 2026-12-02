@@ -21,6 +21,12 @@ typedef struct {
   uint8_t bg, ink, g1, g2, size, pixel, grid, pixvis, ghost, sound, light, sync, lang, r0, r1, r2;
   uint8_t pw, r3, r4, r5;   /* 1.6.12 test1 (T7_PW): power saving while the screen is off, 0 normal, 1 strong (12 MHz),
                                2 maximal (12 MHz and deep sleep between the seconds); others (older settings: 0xFF) = PW_DEF */
+#if defined(AUTO_CARE) && defined(CARE_WIN)
+  uint8_t acd, afrom, ato;  /* 1.7.7 CARE_WIN: r4 0 off, 1 on, 2 schedule; days preset and hours (carewin.h) */
+#define CW_INIT , 0x04, 7, 17
+#else
+#define CW_INIT
+#endif
 } T7Set;
 #define PW_DEF 1u
 #ifdef T7_FIXED

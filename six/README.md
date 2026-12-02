@@ -4,6 +4,10 @@
 (XIP 0x100FE000) for "All 6 fields" (Tropical, Glacier) or "Sky as 4th field"
 (Jade Forest). Source: `src/six.s`.
 
+1.7.7: `six.s` and `book.s` (the game's Tama File over all six regions, `book*.bin`, placed in the menu's stub page)
+are from ParaLab by ZW Cai (GPLv3), built on our helper. The helper of 1.7.6 stays as `src/six_176.s` / `six_176.bin`
+(switch `SIX_PL` in build.js).
+
 Build:
 
 ```

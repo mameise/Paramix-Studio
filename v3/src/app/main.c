@@ -128,10 +128,23 @@ __attribute__((noinline, minsize)) static u32 pw_sleep(void)
 #endif
 
 /* ---- settings on the device (wheel short), like V1Emu ---- */
-typedef struct { u8 magic[4]; u8 pal, grid, shadow, sound, dim, lang, dimto, off, r0, noicons, clk, ghost; } V3Set;   /* noicons: 0 = icons shown (V3_ICONS) */
+#if defined(AUTO_CARE) && defined(CARE_WIN)
+/* 1.7.7 CARE_WIN: autoc 0 off, 1 on, 2 on a schedule (days preset acd, hours afrom..ato, see carewin.h) */
+#include "../../../emu/src/emu/carewin.h"
+typedef struct { u8 magic[4]; u8 pal, grid, shadow, sound, dim, lang, dimto, off, r0, noicons, clk, ghost, autoc, acd, afrom, ato; } V3Set;
+#elif defined(AUTO_CARE)
+/* 1.7.7 AUTO_CARE: autoc 1 = on (an older block has 0xFF there: off) */
+typedef struct { u8 magic[4]; u8 pal, grid, shadow, sound, dim, lang, dimto, off, r0, noicons, clk, ghost, autoc; } V3Set;
+#else
+typedef struct { u8 magic[4]; u8 pal, grid, shadow, sound, dim, lang, dimto, off, r0, noicons, clk, ghost; } V3Set;
+#endif   /* noicons: 0 = icons shown (V3_ICONS) */
 /* test27 (V3_SETX, like the T7Emu): grid 0..100 % (old 1 = 100), shadow = pixel view 0..20 % (old 1 = 8), ghost = icons
  * that are off 0..30 % (0x80 + value; 0 = 18 as before), clk 0 = as the Studio says, 1 = Auto, 2 = game */
+#if defined(AUTO_CARE) && defined(CARE_WIN)
+static V3Set g_set = { {'V','3','S','1'}, 0, 1, 1, 1, 7, 0, 6, 3, 0x80, 0, 0, 0, 0, 0x04, 7, 17 };
+#else
 static V3Set g_set = { {'V','3','S','1'}, 0, 1, 1, 1, 7, 0, 6, 3, 0x80, 0, {0} };
+#endif
 static const u16 PAL[6][2] = { { 0xB5B2u, 0x18E3u }, { 0xC618u, 0x0000u }, { 0xFFFFu, 0x0000u }, { 0xEF34u, 0x4A00u }, { 0x9E7Fu, 0x000Fu }, { 0xFDF9u, 0x780Fu } };
 static const char *const PAL_NM[2][6] = { { "LCD", "GRAU", "WEISS", "GELB", "BLAU", "PINK" }, { "LCD", "GREY", "WHITE", "YELLOW", "BLUE", "PINK" } };
 #define T_N 7   /* 10 s ... 10 min, index T_N = never */
@@ -321,13 +334,76 @@ enum {
 #endif
 #ifdef V3_CARE
   M_GP, M_CARE,
+#ifdef AUTO_CARE
+  M_AUTO,
+#ifdef CARE_WIN
+  M_ADAYS, M_AFROM, M_ATO,
+#endif
+#endif
 #endif
   M_LANG, M_N };
 static int g_items[M_N], g_nitems;
+#ifdef AUTO_CARE
+static int care_now(void);
+#endif
 #ifdef V3_CARE
 /* test31: the toy's RAM (found in the PC run, checked on its status pages): happy 0xA1 and hunger 0xA2 (4 hearts),
  * Gotchi Points 0x154/0x155 (BCD, lowest digits first, the status shows 4 digits) */
 static u8 *ram(u32 a);
+#ifdef V3_CARE_ALL
+/* 1.7.7 test10 V3_CARE_ALL: also poop (0x6E, the count) and illness (0x6C), found on the PC with the toy's own toilet
+ * and medicine, checked with a poke: the room is clean and the skull gone, also after 30 min */
+#ifdef V3_CARE_FIX
+/* 1.7.7 V3_CARE_FIX: 0x6C is the state (bit 0 sick, 1 dead, 2 asleep), writing 0 woke the Tama. Care now ends every
+ * open call as the game does (0xC8 reasons, call timers DC..E1 = 0x0F, discipline 0x94 counts as trained, lights off
+ * when asleep, medicine) so no care mistake is counted. PC run 96 h: no mistake, sleeps through, training 9. */
+static void care_v3(void)
+{
+  u8 *c8 = ram(0xC8), *st = ram(0x6C), *tr = ram(0x94), *at = ram(0x6D);
+  if (*st & 2u) return;
+  if (*ram(0xA1) < 4u) *ram(0xA1) = 4;
+  if (*ram(0xA2) < 4u) *ram(0xA2) = 4;
+  *c8 &= (u8)~6u;
+  if (*ram(0x6E)) *ram(0x6E) = 0;
+  if (*st & 1u) { *st &= (u8)~1u; *ram(0xDB) = 0x0F; *ram(0xCD) = 1; }
+  if (*tr & 1u) { if (*ram(0xDA) != 0x0Fu && *ram(0x9F) < 9u) (*ram(0x9F))++; *tr &= (u8)~9u; }
+  if ((*st & 4u) && !(*ram(0x6F) & 8u)) *ram(0x6F) |= 8u;
+  if ((*c8 & 1u) && (*ram(0x6F) & 8u)) *c8 &= (u8)~1u;
+  if (!(*c8 & 7u) && !(*tr & 1u) && *ram(0xDB) == 0x0Fu) *at &= (u8)~1u;
+  if (!(*c8 & 4u)) { *ram(0xDC) = 0x0F; *ram(0xDD) = 0x0F; }
+  if (!(*c8 & 2u)) { *ram(0xDE) = 0x0F; *ram(0xDF) = 0x0F; }
+  if (!(*c8 & 1u)) { *ram(0xE0) = 0x0F; *ram(0xE1) = 0x0F; }
+  if (!(*st & 1u)) *ram(0xDB) = 0x0F;
+  if (!(*tr & 1u)) *ram(0xDA) = 0x0F;
+  if (*ram(0xDC) == 0x0Fu && *ram(0xDD) == 0x0Fu && *ram(0xDE) == 0x0Fu && *ram(0xDF) == 0x0Fu && *ram(0xE0) == 0x0Fu
+      && *ram(0xE1) == 0x0Fu && *ram(0xDA) == 0x0Fu && *ram(0xDB) == 0x0Fu) *at &= 7u;
+}
+#else
+static void care_v3(void)
+{
+  if (*ram(0xA1) < 4u) *ram(0xA1) = 4; if (*ram(0xA2) < 4u) *ram(0xA2) = 4;
+  if (*ram(0x6E)) *ram(0x6E) = 0; if (*ram(0x6C)) *ram(0x6C) = 0;
+}
+#endif
+#endif
+#if defined(V3_CARE_ALL) && defined(AUTO_CARE) && defined(V3_CALL_CARE)
+/* 1.7.7 V3_CALL_CARE (found on the PC, game code bank 1 0x75A1..0x75B1 and 0x7FCF..0x7FDF): the call without a reason
+ * (0x94 bit 0, its timer 0xDA counts down; at the end 0xB5 + 1) stays about 14 minutes although nothing is missing. It is
+ * ended as the game ends it: reason off, timer 0x0F, and the call bits of 0x6D when no other reason (0xC8, sick timer
+ * 0xDB) is open. Discipline is not touched. On the PC 72 h: 0xB4/0xB5 stay 0 (before: 10 each). */
+static u8 g_ccall;
+static void care_calls(void)
+{
+#ifdef V3_CARE_FIX
+  care_v3();
+#else
+  u8 *c = ram(0x6D);
+  if (!(*c & 8u)) return;
+  if (*ram(0x94) & 1u) { *ram(0x94) &= 0xFEu; *ram(0xDA) = 0x0F; }
+  if (!(*ram(0xC8) & 7u) && *ram(0xDB) == 0x0Fu && *ram(0xDA) == 0x0Fu) *c &= 0xF6u;
+#endif
+}
+#endif
 static u8 g_cared;
 static u32 gp_get(void) { u8 l = *ram(0x154), h = *ram(0x155); return (u32)(h >> 4) * 1000u + (h & 15u) * 100u + (l >> 4) * 10u + (l & 15u); }
 #endif
@@ -340,6 +416,12 @@ static void menu_items(void)
 #endif
 #if defined(V3_SETX) && defined(V3_CLOCK)
     if (k == M_CLK && !(g_cfg.flags & 8u)) continue;    /* only when the Studio knows this toy's clock */
+#endif
+#if defined(AUTO_CARE) && defined(V3_AUTO_HOLD)
+    if (k == M_AUTO) continue;   /* 1.7.7 test9: AUTO CARE only with poop and illness too, not found for the V3 yet */
+#endif
+#if defined(AUTO_CARE) && defined(CARE_WIN) && defined(V3_CARE)
+    if ((k == M_ADAYS || k == M_AFROM || k == M_ATO) && g_set.autoc != 2u) continue;
 #endif
     g_items[g_nitems++] = k; }
   if (g_msel >= g_nitems) g_msel = g_nitems - 1;
@@ -391,6 +473,16 @@ static void menu_line(int it, const char **a, char *b)
 #ifdef V3_CARE
     case M_GP: *a = "GOTCHI POINTS"; { u32 n = gp_get(); char t[6]; int k = 0, j = 0; do { t[k++] = (char)('0' + n % 10u); n /= 10u; } while (n); while (k) b[j++] = t[--k]; b[j++] = 'P'; b[j] = 0; } break;
     case M_CARE: *a = e ? "FULL CARE" : "PFLEGE VOLL"; if (g_cared) v = "OK"; break;
+#ifdef AUTO_CARE
+#ifdef CARE_WIN
+    case M_AUTO: *a = e ? "AUTO CARE" : "AUTOPFLEGE"; v = g_set.autoc == 1u ? on : g_set.autoc == 2u ? (e ? "SCHEDULE" : "ZEITPLAN") : off; break;
+    case M_ADAYS: *a = e ? " DAYS" : " TAGE"; cw_dname(b, g_set.acd, e); break;
+    case M_AFROM: *a = e ? " FROM" : " VON"; cw_hh(b, cw_from(g_set.afrom)); break;
+    case M_ATO: *a = e ? " UNTIL" : " BIS"; cw_hh(b, cw_to(g_set.ato)); break;
+#else
+    case M_AUTO: *a = e ? "AUTO CARE" : "AUTOPFLEGE"; v = g_set.autoc == 1u ? on : off; break;
+#endif
+#endif
 #endif
     default: *a = e ? "LANGUAGE" : "SPRACHE"; v = e ? "ENGLISH" : "DEUTSCH"; break;
   }
@@ -455,7 +547,29 @@ static void menu_key(u32 k)
 #endif
 #ifdef V3_CARE
       case M_GP: { u32 n = gp_get(); if (hw_num_edit("GOTCHI POINTS", &n, 4, 9999u, en())) { *ram(0x154) = (u8)((n / 10u % 10u) << 4 | n % 10u); *ram(0x155) = (u8)((n / 1000u) << 4 | n / 100u % 10u); } } menu_draw(); return;
+#ifdef V3_CARE_ALL
+#if defined(AUTO_CARE) && defined(V3_CALL_CARE)
+      case M_CARE: care_v3(); care_calls(); g_cared = 1; menu_draw(); return;
+#else
+      case M_CARE: care_v3(); g_cared = 1; menu_draw(); return;
+#endif
+#else
       case M_CARE: if (*ram(0xA1) < 4u) *ram(0xA1) = 4; if (*ram(0xA2) < 4u) *ram(0xA2) = 4; g_cared = 1; menu_draw(); return;
+#endif
+#ifdef AUTO_CARE
+#ifdef V3_CARE_ALL
+#ifdef CARE_WIN
+      case M_AUTO: g_set.autoc = g_set.autoc == 1u ? 2u : g_set.autoc == 2u ? 0u : 1u; if (care_now()) care_v3(); break;
+      case M_ADAYS: g_set.acd = cw_days_next(g_set.acd); break;
+      case M_AFROM: g_set.afrom = cw_from_next(g_set.afrom); break;
+      case M_ATO: g_set.ato = cw_to_next(g_set.ato); break;
+#else
+      case M_AUTO: g_set.autoc = g_set.autoc == 1u ? 0u : 1u; if (g_set.autoc == 1u) care_v3(); break;
+#endif
+#else
+      case M_AUTO: g_set.autoc = g_set.autoc == 1u ? 0u : 1u; if (g_set.autoc == 1u) { if (*ram(0xA1) < 4u) *ram(0xA1) = 4; if (*ram(0xA2) < 4u) *ram(0xA2) = 4; } break;
+#endif
+#endif
 #endif
 #ifdef V3_VOL
       case M_SND: g_set.sound = (u8)((g_set.sound + 1u) & 3u); break;
@@ -556,6 +670,13 @@ static void leave(int save)
  * 0 = never set) and 0x86 (1 = PM), day 0x13D (ones) 0x13E (tens), month 0x13F (1..12). The clock stands until it was set once in the game, so
  * only a running clock is written; then it is checked and written again if it is off (three times at most). */
 static u32 g_para_time, g_para_cnt;
+#ifdef AUTO_CARE
+#ifdef CARE_WIN
+static int care_now(void) { return cw_active(g_set.autoc, g_para_time ? g_para_time + (REG(0x45000304u) - g_para_cnt) : 0u, g_set.acd, g_set.afrom, g_set.ato); }
+#else
+static int care_now(void) { return g_set.autoc == 1u; }
+#endif
+#endif
 static u8 *ram(u32 a) { return v3_ram() + (a - 0x40u); }
 static int clk_running_val(void) { return ram(0x81)[0] + 10 * ram(0x82)[0]; }
 static void civil(u32 days, u32 *mo, u32 *d)   /* days since 1970 -> month, day */
@@ -596,6 +717,11 @@ __attribute__((noinline)) static void tq_pump(void)
     s32 late = (s32)(now - (tq_r0 + (tq_t[i] - tq_g0)));
     if (late < 0) return;
     if (late > 200) { tq_g0 = tq_t[i]; tq_r0 = now; }
+#ifdef V3_TQ_KEEP
+    /* 1.7.7 test31: played late (the loop or a picture held it up): the rest moves along with it, so every tone keeps
+     * its length. Before, a short beep (Digimon: 31 ms) could be switched on and off in the same pass: no sound. */
+    else if (late > 0) tq_r0 += (u32)late;
+#endif
     u32 hz = tq_hz[i];
 #ifdef V3_PW
     if (hz) pw_full();
@@ -680,6 +806,16 @@ void Reset_Handler(void)
         if (v3_eeprom_dirty(1)) ee_store();
         save_session(); BAT_PIC_SHOW(); hw_backlight(0);
         for (;;) { hw_wdt_feed(); __asm__ volatile("wfi"); } } } }
+#endif
+#if defined(V3_CARE) && defined(AUTO_CARE)
+#ifdef V3_CARE_ALL
+    { static u32 at; if (care_now() && !g_menu && now - at >= 2000u) { at = now; care_v3(); } }   /* AUTO_CARE */
+#ifdef V3_CALL_CARE
+    { static u32 ct; if (now - ct >= 250u) { ct = now; g_ccall = (u8)(care_now() && !g_menu); if (g_ccall) care_calls(); } }
+#endif
+#elif !defined(V3_AUTO_HOLD)
+    { static u32 at; if (g_set.autoc == 1u && !g_menu && now - at >= 2000u) { at = now; if (*ram(0xA1) < 4u) *ram(0xA1) = 4; if (*ram(0xA2) < 4u) *ram(0xA2) = 4; } }   /* AUTO_CARE: happy and hunger full every 2 s */
+#endif
 #endif
     u32 b = hw_buttons();
     if (lock) { if (b) b = 0; else lock = 0; }
@@ -780,6 +916,9 @@ void Reset_Handler(void)
 #endif
       v3_run((uint64_t)(V3_CLOCK / 1000u) * V3_TICKS);
       emu_ms++; g_v3st[0]++;
+#ifdef V3_TQ_KEEP
+      tq_pump();   /* 1.7.7 test31: tones on time to the ms, not only after up to 20 ms of run */
+#endif
 #ifdef CLK_ECO
       ECO_CHECK(g_ms, g_ms - emu_ms, CORE_HZ);
 #endif
@@ -797,7 +936,13 @@ void Reset_Handler(void)
       if (hz != g_tone_now) { g_tone_now = hz; hw_tone(hz); }
 #endif
 #ifdef V3_CALL_WAKE
+#if defined(V3_CALL_CARE) && defined(V3_CARE_FIX)
+      if (hz && !bl && !(g_ccall && !(*ram(0x6C) & 2u))) call_wake = 1;   /* AUTO CARE ends every call, only death wakes */
+#elif defined(V3_CALL_CARE)
+      if (hz && !bl && !(g_ccall && ((*ram(0x94) & 1u) || !(*ram(0x6D) & 8u)))) call_wake = 1;   /* the call AUTO CARE ends does not wake */
+#else
       if (hz && !bl) call_wake = 1;   /* test21: the toy calls while dark: the screen comes on (as the other emulators) */
+#endif
 #endif
 #ifdef V3_PW
       if (hz && !bl && !pw_hold && (s32)(now - emu_ms) > 1) { pw_hold = now - emu_ms; pw_full(); break; }

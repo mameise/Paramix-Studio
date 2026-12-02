@@ -2,7 +2,11 @@
  * (display confirmed on the device). Runs from PRAM 0 after SYSRESETREQ. */
 #include "io.h"
 #include "hw.h"
+#ifdef DISP_PACK
+#include "../../../emu/src/emu/disp_pack.h"
+#else
 #include "disp_power.h"
+#endif
 #define PANEL 0x4000E000u
 #define FCTL_ 0x40022000u
 #define F_STAT REG(FCTL_+0x000)
@@ -90,8 +94,14 @@ TC_INIT static void display_power(void){
   /* Sequence from the real FU (clock enable, pin setup, timer CT32B3, GPIO1).
      As in the FU, 0x45000210..218 get the current contents of the GPIO
      data registers (the emulator had returned 0 there). */
+#ifdef DISP_PACK
+  /* 1.7.7: the same sequence packed as in TamaEmu (emu/src/emu/disp_pack.h), about 1.1 KB less in the menu */
+  for(unsigned i=0;i<DISP_PACK_N;i++){
+    u32 a=disp_pack_a[disp_pack_i[i][0]], v=disp_pack_v[disp_pack_i[i][1]];
+#else
   for(unsigned i=0;i<DISP_POWER_N;i++){
     u32 a=disp_power_seq[i][0], v=disp_power_seq[i][1];
+#endif
     if(a>=0x45000210u && a<=0x45000218u) v=REG(0x4001803Cu + ((a-0x45000210u)>>2)*0x1000u);
     REG(a)=v;
   }

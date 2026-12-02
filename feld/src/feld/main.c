@@ -37,6 +37,9 @@
 #define FELD_MAGIC 0x444C4546u      /* "FELD" */
 #define SLOT_MAGIC 0x544C5346u      /* "FSLT" */
 #define CAT_MAGIC  0x54414350u      /* "PCAT" */
+#if defined(FELD_LOOK) && defined(FELD_CLEAN)
+#undef FELD_LOOK                    /* 1.7.7: a ROM without the Paradise has no Tama */
+#endif
 #define PAGE 0x1000u
 #define NPAGE_MAX 500u
 #define SET_A 0xEFE000u
@@ -46,6 +49,17 @@
 #define F_TAMA   4u                 /* 1.6.8: TAMA menu (level, care, character) */
 #define F_SAVES  8u                 /* 1.6.8: the slots are saves (any field), not fields */
 #define F_LAUNCH 16u                /* 1.6.8: launcher ROM: the menu is the home screen (C stays, display off when idle) */
+#define F_NEON_TRAVEL 0x20000u      /* 1.7.7 NEON_TRAVEL (ParaLab 0.2.79): Neon, young and adult Tamas may travel */
+#define NEON_TRAVEL_SAVE 0xFC4u
+#define NEON_TRAVEL_ON 0xB6u
+#ifdef TOY_ONE
+/* 1.7.7 TOY_ONE (from ParaLab 0.2.103 by ZW Cai): outdoor toys take one slot when TAMA, 1-SLOT TOYS is on. The Studio
+ * puts a small helper into the placement scene of the game; it reads this byte (ParaLab keeps it at 0xFCC, there our
+ * AUTO CARE schedule lies). */
+#define F_TOY_ONE 0x40000u
+#define TOY_ONE_SAVE 0xFE4u
+#define TOY_ONE_ON 0xD3u
+#endif
 #define F_CLEAN  32u                /* 1.7.2: ROM without the Paradise: the menu starts by itself and keeps the clock */
 #define SAVE_OFF 0xF06u             /* settings block: number of the active save + 1 (save mode) */
 
@@ -779,7 +793,7 @@ static void big_entry(int y, int sel, const char *name, const char *st, u16 c, u
     if(sel){ rect(3,y,125,y+22,c); rect(5,y+2,123,y+20,BG); }
     text(9,y+4,name,c,2);
     int w=text_w(st,1), x=121-w, nx=9+text_w(name,2)+4; if(x<nx) x=nx;
-    textn(x,y+8,st,(121-x)/6,stc,1);
+    textn(x,y+8,st,(122-x)/6,stc,1);   /* 1.7.7: the last letter of a short value (OFF) was cut */
     return;
   }
   if(sel){ rect(3,y,125,y+28,c); rect(5,y+2,123,y+26,BG); }
@@ -1856,25 +1870,341 @@ static void care_full(void){
   set_write("TAMA CARED FOR");
 }
 static void big_entry(int y, int sel, const char *name, const char *st, u16 c, u16 stc);
+#if defined(FELD_CARE) && !defined(FELD_CLEAN)
+/* 1.7.7 CARE_AUTO: automatic care (by ZW Cai, ParaLab). The Studio puts a hook on the game's care tick in the stub
+ * page (16-byte steps, magic at +0x40); on the device AUTO CARE sets the mark in the settings block, the hook then
+ * keeps the Tama fed, happy, healthy and clean. */
+#include "paradise_care.h"
+static const struct CareLayout *care_layout(void){
+  switch(g_cfg.tama_off){
+    case 0x104u: return &care_layouts[0];
+    case 0x108u: return &care_layouts[1];
+#ifdef FELD_RING
+    case 0x114u: return &care_layouts[(g_cfg.flags&F_RING)?3:2];
+#else
+    case 0x114u: return &care_layouts[2];
+#endif
+    default: return 0;
+  }
+}
+static int care_hook(void){
+  if(!care_layout() || g_cfg.stub_off<0x90000u || g_cfg.stub_off>=0x110000u) return 0;
+  for(u32 a=0;a+0x60u<=0x1000u;a+=16u){
+    u32 b=g_cfg.stub_off+a;
+    if(rd32(b+0x40u)==CARE_HOOK_MAGIC && rd32(b+0x58u)==CARE_OPTIONS_MAGIC) return (rd32(b+0x5Cu)&CARE_AUTOPILOT_PATCH)!=0;
+  }
+  return 0;
+}
+static void care_full(void);
+#ifdef CARE_WIN
+/* 1.7.7 CARE_WIN: when AUTO CARE helps, always or on chosen days between two hours (the game's own time). Kept at
+ * 0xFCA (mark, days, start, end) with the week as bits for the game hook (paradise_care.h) */
+#include "../../../emu/src/emu/carewin.h"
+static const char CW_DN2[]="MOTUWETHFRSASU";
+/* "MO-FR" (6 bytes) or "07" (3 bytes) */
+static void cw_d(char *o,u32 s){ u32 f=s>>4,l=s&15u; o[0]=CW_DN2[2*f]; o[1]=CW_DN2[2*f+1]; o[2]='-'; o[3]=CW_DN2[2*l]; o[4]=CW_DN2[2*l+1]; o[5]=0; if(f==l) o[2]=0; }
+static void cw_n(char *o,u32 h){ o[0]=(char)('0'+h/10u); o[1]=(char)('0'+h%10u); o[2]=0; }
+static const char *const CW_L[4]={"MODE","DAYS","FROM","UNTIL"};
+static const char *on_txt(u32 m){ return m==CARE_WIN_MARK?"SCHEDULE ON":"ALWAYS"; }
+/* 0xFCA: mark, preset of the days (carewin.h CW_PRE), start hour, end hour; behind them the week bits */
+__attribute__((noinline)) static void cw_screen(void){
+  u8 *w=g_set+CARE_WIN_AT;
+  if(w[1]>=CW_NPRE) w[1]=0; if(w[2]>23u) w[2]=7; if(w[3]-1u>23u) w[3]=17;
+  u32 row=0;
+  for(;;){
+    u32 on=w[0]==CARE_WIN_MARK, nr=on?4u:1u;
+    rect(0,0,128,128,BG); ctext(2,"SCHEDULE",WHITE,1);
+    for(u32 i=0;i<nr;i++){ int y=24+16*(int)i; u16 c=i==row?BG:WHITE; char v[7]; const char *p=v;
+      if(i==row) rect(3,y-3,125,y+10,GOLD);
+      if(i==0) p=on?"ON":"ALWAYS"; else if(i==1) cw_d(v,CW_PRE[w[1]]); else cw_n(v,w[i]);
+      text(9,y,CW_L[i],c,1); text(121-text_w(p,1),y,p,c,1); }
+    ctext(107,"A NEXT  B CHANGE",GREY,1); ctext(119,"C SAVE",GREY,1); show(); wait_release();
+    int k=menu_key();
+    if(k==K_BACK) break;
+    if(k==1 || k==K_A){ row=(row+1u)%nr; continue; }
+    if(k!=K_OK) continue;
+    if(row==0) w[0]=on?0u:CARE_WIN_MARK;
+    else if(row==1) w[1]=(u8)((w[1]+1u)%CW_NPRE);
+    else if(row==2) w[2]=(u8)((w[2]+1u)%24u);
+    else w[3]=(u8)(w[3]%24u+1u);
+  }
+  /* the week for the game hook: bit per hour from Monday 0:00; an end before the start runs over midnight (its day) */
+  u8 *b=g_set+CARE_WIN_WEEK; u32 f=CW_PRE[w[1]]>>4,l=CW_PRE[w[1]]&15u,i=0;
+  for(u32 d=0;d<7u;d++) for(u32 h=0;h<24u;h++,i++){ u32 dd=d, in=h>=w[2];
+    if(w[2]<w[3]) in=in && h<w[3]; else if(!in){ in=h<w[3]; dd=d?d-1u:6u; }
+    if(in) in=f<=l ? dd>=f && dd<=l : dd>=f || dd<=l;
+    if(in) b[i>>3]|=(u8)(1u<<(i&7u)); else b[i>>3]&=(u8)~(1u<<(i&7u)); }
+  set_write(on_txt(w[0]));
+}
+#endif
+static void care_menu(void){
+  u32 sel=0;
+  for(;;){
+    u32 on=care_enabled(g_set)!=0;
+    rect(0,0,128,128,BG); ctext(2,"CARE",WHITE,1);
+    big_entry(20,sel==0,"FULL CARE","NOW",ORANGE,GREY);
+    big_entry(52,sel==1,"AUTO CARE",on?"ON":"OFF",GOLD,on?WHITE:GREY);
+#ifdef CARE_WIN
+    big_entry(84,sel==2,"SCHEDULE",g_set[CARE_WIN_AT]==CARE_WIN_MARK?"ON":"ALWAYS",GOLD,on?WHITE:GREY);
+    const u32 nsel=3u;
+#else
+    const u32 nsel=2u;
+#endif
+    ctext(119,"B OK   C BACK",GREY,1); show(); wait_release();
+    int k=menu_key();
+    if(k==K_BACK) return;
+    if(k==1 || k==K_A){ sel=(sel+1u)%nsel; continue; }
+    if(k!=K_OK) continue;
+    if(sel==0){ care_full(); continue; }
+#ifdef CARE_WIN
+    if(sel==2){ cw_screen(); continue; }
+#endif
+    rect(0,0,128,128,BG); ctext(24,"AUTO CARE",WHITE,1); ctext(40,on?"SWITCH OFF?":"SWITCH ON?",GOLD,1);
+    if(!on) ctext(56,"FED, HAPPY, HEALTHY,",GREY,1);
+    if(!on) ctext(68,"CLEAN, NO POOP LEFT",GREY,1);
+    ctext(92,"B = YES",WHITE,1); ctext(106,"C = NO",GREY,1); show();
+    if(!yes_no()) continue;
+    u32 mask=on?0u:CARE_AUTOPILOT;
+    g_set[CARE_SAVE]=CARE_MARK; g_set[CARE_SAVE+1u]=(u8)(CARE_EXPLICIT|mask);
+    if(mask){
+      const struct CareLayout *L=care_layout(); u32 to=g_cfg.tama_off;
+      g_set[to+0x1Cu]=6u; g_set[to+0x1Du]=20u; care_heal(g_set,L); care_set_dirt(g_set,L,0); care_manage_poop(g_set,L,mask);
+    }
+    set_write(mask?"AUTO CARE ON":"AUTO CARE OFF");
+  }
+}
+#endif /* FELD_CARE */
+#ifdef FELD_LOOK
+/* ---------------------------------------------------------------- LOOK and PROGRESS (1.7.7, switch FELD_LOOK)
+ * The Studio puts a look block behind the catalog's PEXT table (feld.js lookBlob): the characters' layers (body,
+ * eyes, mouth) for the picture, the colour palettes, the Tama file bits and the missions. For a changed look the
+ * Tama's picture record gets an invalid length: the game builds the picture again, the Studio's patch keeps eyes and
+ * colour while it sees that length. */
+#define LOOK_MAGIC 0x314B4C50u
+static u32 g_look;
+static u32 look_find(void){
+  if(rd32(g_cfg.stub_off+0x400u)==LOOK_MAGIC) return g_cfg.stub_off+0x400u;   /* Land: in the stub page */
+  if(!g_cfg.cat_off || g_cfg.version<3u) return 0;
+  u32 e=g_cfg.cat_off+8u+28u*g_cfg.cat_n; if(rd32(e)!=EXT_MAGIC) return 0;
+  e+=4u+12u*g_cfg.cat_n; return rd32(e)==LOOK_MAGIC ? e : 0;
+}
+#define LK16(o) rd16(g_look+(o))
+#define LK32(o) rd32(g_look+(o))
+static int look_ok(void){ return g_look && (LK16(14)&1u) && LK32(16); }
+static u32 look_rec(u32 id){ for(u32 i=0,n=LK16(8);i<n;i++){ u32 a=g_look+296u+16u*i; if(rd16(a)==id) return a; } return 0; }
+/* flash [a, a+n) to g_pic (the first of three ways whose byte sum matches), offset of a there or -1 */
+static int pic_get(u32 a, u32 n, u32 want){
+  u32 b=a&~3u, k=a-b; if(n+k>PIC_MAX) return -1;
+  for(int w=0;w<3;w++){
+    if(w==0) copy_words(b,n+k); else if(w==1) copy_bytes(b,n+k); else copy_xip(b,n+k);
+    u32 s=0; for(u32 i=0;i<n;i++) s+=g_pic[k+i]; s&=0xFFFFu;
+    if((s?s:1u)==want) return (int)k;
+  }
+  return -1;
+}
+/* one layer: sub picture sub of image idx, centred at cx, cy, colour slots 2..7 from palette tint (0..15, else none) */
+static int look_layer(u32 idx, u32 sub, u32 want, int cx, int cy, u32 tint){
+  u32 P=LK32(20); if(idx>=rd32(P)/4u) return 0;
+  u32 e=P+rd32(P+4u*idx), sw=fl(e+8)[0], sh=fl(e+9)[0], po=rd16(e+18), px=rd16(e+20);
+  if((e&3u) || fl(e+4)[0]!=0xA7u || fl(e+5)[0]!=2u || !sw || sw>64u || !sh || sh>64u || sub>=rd16(e+6)) return 0;
+  u32 w=rd32(e+px+8u*sub), ln=rd32(e+px+8u*sub+4u); if((w&0x80000000u) || !ln || ln>4096u) return 0;
+  u16 pal[16]; for(u32 i=0;i<16u;i++) pal[i]=(u16)rd16(e+po+2u*i);
+  if(tint<16u && (LK16(14)&4u)) for(u32 i=2;i<8u;i++) if(pal[i]) pal[i]=(u16)LK16(40u+12u*tint+2u*(i-2u));
+  int k=pic_get(e+px+w, ln, want); if(k<0) return 0;
+  u32 need=sw*sh/2u, got=spr_rle((u32)k, ln, 1, 0, g_spr, need); for(u32 q=got;q<need;q++) g_spr[q]=0;
+  int x0=cx-(int)sw/2, y0=cy-(int)sh/2;
+  for(u32 q=0;q<sw*sh;q++){
+    u32 v=(g_spr[q>>1]>>((q&1u)*4u))&15u; if(!v) continue;
+    int X=x0+(int)(q%sw), Y=y0+(int)(q/sw); if(X<0 || X>127 || Y<11 || Y>78) continue;
+    rect(X,Y,X+1,Y+1,pal[v]);
+  }
+  return 1;
+}
+static void look_draw(u32 body, u32 eyes, u32 col){
+  u32 b=look_rec(body), e=look_rec(eyes); if(!b || !e){ ctext(40,"NO PICTURE",GREY,1); return; }
+  u32 g=rd16(b+2u); int cx=64, cy=46;
+  look_layer(g, fl(b+4u)[0], rd16(b+10u), cx, cy, col);
+  look_layer(rd16(e+2u)+1u, 0, rd16(e+12u), cx+(signed char)fl(b+5u)[0], cy+(signed char)fl(b+6u)[0], 99u);
+  look_layer(g+2u, 0, rd16(b+14u), cx+(signed char)fl(b+7u)[0], cy+(signed char)fl(b+8u)[0], col);
+}
+static u32 chr_k(u32 i){ return g_cfg.cat_off+8u+28u*g_chr[i]; }
+static u32 look_next(u32 i, int d, u32 st){      /* next character (of stage st, 0 = any) with a picture */
+  for(u32 n=0;n<g_chrn;n++){ i=(i+g_chrn+(u32)d)%g_chrn; if(look_rec(rd16(chr_k(i))) && (!st || fl(chr_k(i)+6u)[0]==st)) return i; }
+  return i;
+}
+static u32 look_idx(u32 id){ for(u32 i=0;i<g_chrn;i++) if(rd16(chr_k(i))==id) return i; return 0xFFFFu; }
+static void look_menu(void){
+  u32 to=g_cfg.tama_off;
+  g_chrn=0; for(u32 k=0;k<g_cfg.cat_n && g_chrn<256u;k++){ u32 o=g_cfg.cat_off+8u+28u*k, s=fl(o+6)[0]; if(fl(o+2)[0]==2u && s>=3u && s<=5u) g_chr[g_chrn++]=(u16)k; }
+  u32 bi=look_idx(t_id()), ei=look_idx(g_set[to+6]|(g_set[to+7]<<8)), col=g_set[to+0x19u]&31u, age=g_set[to+0xCu]|(g_set[to+0xDu]<<8), row=0;
+  if(bi==0xFFFFu || !look_rec(rd16(chr_k(bi)))) bi=look_next(g_chrn-1u,1,0);
+  if(ei==0xFFFFu || fl(chr_k(ei)+6u)[0]!=fl(chr_k(bi)+6u)[0]) ei=bi;
+  if(col>15u) col=16u;
+  for(;;){
+    u32 bid=rd16(chr_k(bi)), eid=rd16(chr_k(ei));
+    rect(0,0,128,128,BG); ctext(2,"LOOK",WHITE,1);
+    look_draw(bid, eid, col);
+    static const char *const rn[4]={"BODY","EYES","COLOR","AGE"};
+    for(u32 r=0;r<4u;r++){
+      char v[24]; int y=81+(int)r*9;
+      if(r==0) chr_name(g_chr[bi],v); else if(r==1) chr_name(g_chr[ei],v); else if(r==2){ if(col<16u) utoa_(col+1u,v); else { v[0]='-'; v[1]=0; } } else utoa_(age,v);
+      if(r==row) rect(0,y-1,128,y+8,RGB(60,60,110));
+      text(3,y,rn[r],r==row?GOLD:GREY,1); textn(40,y,v,14,WHITE,1);
+    }
+    ctext(119,"A ROW  B SAVE  C BACK",GREY,1); show(); wait_release();
+    int k=menu_key(), d=g_step>0?1:-1;
+    if(k==K_BACK) return;
+    if(k==K_A){ row=(row+1u)&3u; continue; }
+    if(k==1){
+      if(row==0){ bi=look_next(bi,d,0); ei=bi; }
+      else if(row==1) ei=look_next(ei,d,fl(chr_k(bi)+6u)[0]);
+      else if(row==2) col=(col+17u+(u32)d)%17u;
+      else { int a=(int)age+g_step; age=a<0?0u:a>999?999u:(u32)a; }
+      continue;
+    }
+    if(k!=K_OK) continue;
+    rect(0,0,128,128,BG); ctext(30,"SAVE THIS LOOK?",WHITE,1); ctext(70,"YOU CAN KEEP EDITING",GREY,1); ctext(92,"B = YES",WHITE,1); ctext(106,"C = NO",GREY,1); show();
+    if(!yes_no()) continue;
+    u32 old=t_id(), st=fl(chr_k(bi)+6u)[0];
+    if(old && old!=bid && !tama_files(old, bid)){ message("TAMA NOT FOUND","NOTHING CHANGED",""); return; }
+    u32 rec=LK32(16); flash_read(rec, g_page, PAGE); g_page[0x10C]=g_page[0x10D]=g_page[0x10E]=0; g_page[0x10F]=0xFF; flash_prog4k(rec, g_page);
+    g_set[to+4]=(u8)bid; g_set[to+5]=(u8)(bid>>8); g_set[to+6]=(u8)eid; g_set[to+7]=(u8)(eid>>8);
+    g_set[to+0xCu]=(u8)age; g_set[to+0xDu]=(u8)(age>>8);
+    g_set[to+0x18u]=(u8)((g_set[to+0x18u]&~0x1Cu)|((st&7u)<<2));
+    g_set[to+0x19u]=(u8)((g_set[to+0x19u]&~31u)|(col<16u?col:31u));
+    set_write("LOOK SAVED");
+    return;
+  }
+}
+/* PROGRESS: Tama files (open bit, seen bit), missions (counter or bit set, three flag bits), Neon's planets */
+static int bit_get(u32 b){ return (g_set[b>>3]>>(b&7u))&1u; }
+static void bit_put(u32 b, int v){ if(v) g_set[b>>3]|=(u8)(1u<<(b&7u)); else g_set[b>>3]&=(u8)~(1u<<(b&7u)); }
+static u32 prog_count(u32 r){
+  u32 c=0, n=LK16(10+2u*r);
+  if(r==0) for(u32 i=0;i<n;i++) c+=(u32)bit_get(LK16(296u+16u*LK16(8)+4u*i));
+  if(r==1) for(u32 i=0;i<n;i++) c+=(u32)bit_get(LK16(296u+16u*LK16(8)+4u*LK16(10)+16u*i+8u));
+  if(r==2){ u32 m=fl(g_look+38u)[0]&g_set[LK16(36)]; while(m){ c+=m&1u; m>>=1; } }
+  return c;
+}
+static void prog_apply(u32 r, int on){
+  u32 n=LK16(10+2u*r), a=g_look+296u+16u*LK16(8);
+  if(r==0) for(u32 i=0;i<n;i++){ bit_put(rd16(a+4u*i),on); if(!on) bit_put(rd16(a+4u*i+2u),0); }
+  if(r==1) for(u32 i=0;i<n;i++){
+    u32 m=a+4u*LK16(10)+16u*i, o=rd16(m), t=rd32(m+4u); int w=(signed char)fl(m+2u)[0];
+    if(w>0){ u32 v=0; for(int j=0;j<w;j++) v|=(u32)g_set[o+(u32)j]<<(8*j); v=on ? (v<t?t:v) : 0u; for(int j=0;j<w;j++) g_set[o+(u32)j]=(u8)(v>>(8*j)); }
+    else for(u32 j=0;j<t && j<(u32)(-w)*8u;j++) bit_put(o*8u+j, on);
+    for(u32 j=0;j<3u;j++) bit_put(rd16(m+8u+2u*j),on);
+  }
+  if(r==2 && on) g_set[LK16(36)]|=fl(g_look+38u)[0];
+}
+static const char *const g_prn[3]={"TAMA FILES","MISSIONS","PLANETS"};
+static const char *const g_pra[3][2]={{"LOCK ALL","OPEN ALL"},{"ALL FROM START","ALL DONE"},{"OPEN ALL","OPEN ALL"}};
+static u32 prog_n(u32 i){ return i<2u ? LK16(10+2u*i) : 3u; }
+static int prog_row(u32 i, char *name, char *right, u16 *col){
+  const char *s=g_prn[i]; int q=0; while(s[q]){ name[q]=s[q]; q++; } name[q]=0;
+  utoa_(prog_count(i),right); q=slen(right); right[q++]='/'; utoa_(prog_n(i),right+q);
+  *col=WHITE; return 0;
+}
+/* B on a row: the question shows what happens (by default what is still missing), the wheel switches open/lock */
+static void prog_menu(void){
+  u32 n=(LK16(14)&2u) ? 3u : 2u, sel=0;
+  for(;;){
+    list_draw("PROGRESS",n,sel,0,prog_row,"B OK   C BACK"); wait_release();
+    int k=menu_key();
+    if(k==K_BACK) return;
+    if(k==1 || k==K_A){ sel=(sel+1u)%n; continue; }
+    if(k!=K_OK || !prog_n(sel)) continue;
+    u32 on = prog_count(sel)<prog_n(sel) || sel==2u;
+    for(;;){
+      rect(0,0,128,128,BG); ctext(30,g_prn[sel],WHITE,1); ctext(50,g_pra[sel][on],on?GOLD:ORANGE,1);
+      if(sel<2u) ctext(70,"WHEEL: OTHER CHOICE",GREY,1);
+      ctext(92,"B = YES",WHITE,1); ctext(106,"C = NO",GREY,1); show(); wait_release();
+      k=menu_key(); if(k==1 && sel<2u){ on^=1u; continue; } if(k==K_OK || k==K_BACK) break;
+    }
+    if(k!=K_OK) continue;
+    prog_apply(sel,(int)on); set_write("PROGRESS SAVED");
+  }
+}
+#endif /* FELD_LOOK */
+#if defined(FELD_CARE) && !defined(FELD_CLEAN)
+static void care_any(void){ if(care_hook()) care_menu(); else care_full(); }
+#else
+static void care_any(void){ care_full(); }
+#endif
 static void tama_menu(void){
   if(set_check_msg()) return;
   u32 sel=0;
+#ifdef FELD_LOOK
+  g_look=look_find();
+  u32 n = g_look && (LK16(10)|LK16(12)|(LK16(14)&2u)) ? 4u : 3u;   /* 1.7.7: LOOK instead of CHANGE, PROGRESS */
+#ifdef NEON_TRAVEL
+  u32 tr = (g_cfg.flags & F_NEON_TRAVEL) ? n++ : 99u;   /* 1.7.7 NEON_TRAVEL: the row after PROGRESS */
+#ifdef TOY_ONE
+  const u32 pg = n>3u;   /* PROGRESS row */
+  u32 ty = (g_cfg.flags & F_TOY_ONE) ? n++ : 99u;   /* 1.7.7 TOY_ONE: the last row */
+  int dy = n>5u ? 19 : n>4u ? 21 : n>3u ? 23 : 29, y0 = n>5u ? 10 : 12;   /* six rows: no button hint */
+#else
+  int dy = n>4u ? 21 : n>3u ? 23 : 29; const int y0 = 12;
+#endif
+#else
+  int dy = n>3u ? 23 : 29; const int y0 = 12;
+#endif
+#else
+  const u32 n=3u; const int dy=29, y0=12;
+#endif
   for(;;){
     rect(0,0,128,128,BG); ctext(2,"TAMA",WHITE,1);
     char st[24], nm[24]; nm[0]=0;
-    utoa_(lv_get(),st); big_entry(12,sel==0,"LEVEL",st,GOLD,GREY);
+#ifdef FELD_LOOK
+    g_small = n>3u;
+#endif
+    utoa_(lv_get(),st); big_entry(y0,sel==0,"LEVEL",st,GOLD,GREY);
     { u32 id=t_id(); int k=cat_find(id); if(k>=0 && fl(g_cfg.cat_off+8u+28u*(u32)k+2u)[0]==2u) chr_name((u32)k,nm); else utoa_(id,nm); }
+#ifdef FELD_LOOK
+    big_entry(y0+dy,sel==1,look_ok() ? "LOOK" : "CHANGE",nm,PINK,GREY);
+#else
     big_entry(41,sel==1,"CHANGE",nm,PINK,GREY);
-    { u32 to=g_cfg.tama_off; char *p=st; const char *a="FOOD "; while(*a) *p++=*a++; utoa_(g_set[to+0x1Cu],p); while(*p) p++; a=" JOY "; while(*a) *p++=*a++; utoa_(g_set[to+0x1Du],p); while(*p) p++; if(g_set[to+0x10u]){ a=" SICK"; while(*a) *p++=*a++; } *p=0; }
-    big_entry(70,sel==2,"CARE",st,ORANGE,GREY);
-    ctext(119,"B OK   C BACK",GREY,1);
+#endif
+    { u32 to=g_cfg.tama_off; char *p=st; const char *a="FOOD "; while(*a) *p++=*a++; utoa_(g_set[to+0x1Cu],p); while(*p) p++; a=" JOY "; while(*a) *p++=*a++; utoa_(g_set[to+0x1Du],p); while(*p) p++; if(g_set[to+0x10u]){ a=" SICK"; while(*a) *p++=*a++; }
+#if defined(FELD_CARE) && !defined(FELD_CLEAN)
+      if(care_hook() && care_enabled(g_set)){ a=" AUTO"; while(*a) *p++=*a++; }
+#endif
+      *p=0; }
+    big_entry(y0+2*dy,sel==2,"CARE",st,ORANGE,GREY);
+#ifdef FELD_LOOK
+#ifdef NEON_TRAVEL
+#ifdef TOY_ONE
+    if(pg) big_entry(y0+3*dy,sel==3,"PROGRESS","",RGB(120,220,120),GREY);
+#else
+    if(n>3u && tr!=3u) big_entry(y0+3*dy,sel==3,"PROGRESS","",RGB(120,220,120),GREY);
+#endif
+    if(tr<99u){ u32 on=g_set[NEON_TRAVEL_SAVE]==NEON_TRAVEL_ON; big_entry(y0+(int)tr*dy,sel==tr,"TRAVEL",on?"ON":"OFF",RGB(120,180,255),on?WHITE:GREY); }
+#ifdef TOY_ONE
+    if(ty<99u){ u32 on=g_set[TOY_ONE_SAVE]==TOY_ONE_ON; big_entry(y0+(int)ty*dy,sel==ty,"TOYS",on?"1 SLOT":"NORMAL",RGB(240,200,90),on?WHITE:GREY); }
+#endif
+#else
+    if(n>3u) big_entry(y0+3*dy,sel==3,"PROGRESS","",RGB(120,220,120),GREY);
+#endif
+    g_small=0;
+#endif
+    if(n<6u) ctext(119,"B OK   C BACK",GREY,1);
     show(); wait_release();
     for(;;){
       int k=input();
-      if(k==1){ sel=(u32)((int)sel+(g_step>0?1:-1)+3)%3u; break; }
-      if(k==K_A){ sel=(sel+1u)%3u; break; }
+      if(k==1){ sel=(u32)((int)sel+(g_step>0?1:-1)+(int)n)%n; break; }
+      if(k==K_A){ sel=(sel+1u)%n; break; }
       if(k==K_BACK) return;
-      if(k==K_OK){ if(sel==0) level_edit(); else if(sel==1) chr_pick(); else care_full(); break; }
+#ifdef FELD_LOOK
+#ifdef NEON_TRAVEL
+      if(k==K_OK && sel==tr){ u32 on=g_set[NEON_TRAVEL_SAVE]==NEON_TRAVEL_ON; g_set[NEON_TRAVEL_SAVE]=on?0u:NEON_TRAVEL_ON; set_write(on?"PLANET TRAVEL OFF":"PLANET TRAVEL ON"); break; }
+#ifdef TOY_ONE
+      if(k==K_OK && sel==ty){ u32 on=g_set[TOY_ONE_SAVE]==TOY_ONE_ON; g_set[TOY_ONE_SAVE]=on?0u:TOY_ONE_ON; set_write(on?"TOYS: NORMAL":"TOYS: 1 SLOT"); break; }
+#endif
+#endif
+      if(k==K_OK){ if(sel==0) level_edit(); else if(sel==1){ if(look_ok()) look_menu(); else chr_pick(); } else if(sel==2) care_any(); else prog_menu(); break; }
+#else
+      if(k==K_OK){ if(sel==0) level_edit(); else if(sel==1) chr_pick(); else care_any(); break; }
+#endif
     }
   }
 }

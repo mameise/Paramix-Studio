@@ -210,8 +210,13 @@ u32 hw_opts_menu(u32 o, int en)
 {
   int sel = 0;
 #ifdef ASK_EXTRA
+#ifdef ASK_EX4
+  const char *xl[4]; int nx = 0, xi[4];   /* 1.7.7 AUTO_CARE: T18Emu has four (grow up, points, care, auto care) */
+  for (int i = 0; i < nex && nx < 4; i++) if (ex[i]) { xl[nx] = ex[i]; xi[nx] = i; nx++; }
+#else
   const char *xl[3]; int nx = 0, xi[3];
   for (int i = 0; i < nex && nx < 3; i++) if (ex[i]) { xl[nx] = ex[i]; xi[nx] = i; nx++; }
+#endif
 #else
   const int nx = 0;
 #endif

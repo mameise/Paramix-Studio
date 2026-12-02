@@ -30,8 +30,21 @@
 #include "t18app.h"
 #include <string.h>
 #include <stdint.h>
+#ifdef T18_CARE_ALL
+#define T18_FLAG8 uint8_t   /* 1.7.7 test9: two flags as bytes, room for the care byte (the RAM is full) */
+#else
+#define T18_FLAG8 int
+#endif
 
 #define COLD __attribute__((section(".xiptext"), noinline))
+#ifdef T18_TONE_ISR
+static void tq_tick(void);   /* 1.7.7 test31: the tone queue from the 1 ms tick (below) */
+#define TQ_TICK_ISR() tq_tick()
+#define FL_QUIET() ((void)0)   /* the note goes on while the flash is written, the tick ends it on time */
+#else
+#define TQ_TICK_ISR() ((void)0)
+#define FL_QUIET() hw_tone(0)
+#endif
 #ifdef T18_LOOP_XIP
 #define LXIP COLD   /* 1.6.13 test1: run once per 4 ms or per picture: from the flash window, the PRAM is for translated code */
 #else
@@ -84,7 +97,7 @@ static uint32_t g_tg[3600 / 4];                /* (defined again below) */
 #endif
 __attribute__((used)) void systick_c(uint32_t *fr)
 {
-  g_ms++; WRAW_INC();
+  g_ms++; WRAW_INC(); TQ_TICK_ISR();
   uint32_t pc = fr[6], i;
 #ifdef T18_TIERUP
   { extern volatile uint32_t t18_tu_pc; extern uint32_t __jc_start[], __jc_end[];
@@ -136,14 +149,14 @@ extern volatile uint32_t t18_tu_pc; extern uint32_t __jc_start[], __jc_end[];
 KLATCH_DECL
 __attribute__((used)) void systick_c(uint32_t *fr)
 {
-  g_ms++; WRAW_INC(); KLATCH_TICK();
+  g_ms++; WRAW_INC(); KLATCH_TICK(); TQ_TICK_ISR();
   uint32_t pc = fr[6];
   if (pc - (uint32_t)__jc_start < (uint32_t)__jc_end - (uint32_t)__jc_start) t18_tu_pc = pc;
 }
 __attribute__((naked)) void SysTick_Handler(void) { __asm__ volatile("tst lr, #4\n ite eq\n mrseq r0, msp\n mrsne r0, psp\n b systick_c\n"); }
 #else
 KLATCH_DECL
-__attribute__((used)) void systick_c(void) { g_ms++; WRAW_INC(); KLATCH_TICK(); }
+__attribute__((used)) void systick_c(void) { g_ms++; WRAW_INC(); KLATCH_TICK(); TQ_TICK_ISR(); }
 __attribute__((naked)) void SysTick_Handler(void) { __asm__ volatile("b systick_c\n"); }
 #endif
 static uint32_t rtc_now(void) { return REG(0x45000304u); }   /* Paradise seconds counter (runs while off) */
@@ -682,11 +695,11 @@ COLD static void c_write_back(void)
       if (ff) { c_dirty = 0; return; }
       sp = s_alloc(sec);
       if (!sp) { g_t18st[5]++; s_lost++; c_dirty = 0; return; }   /* no room: the write is lost */
-      hw_tone(0); flash_put(sp, c_buf); c_dirty = 0; g_t18st[2]++;
+      FL_QUIET(); flash_put(sp, c_buf); c_dirty = 0; g_t18st[2]++;
       map_save(c_buf); flash_read(sp, c_buf, 0x1000);              /* the buffer is the scratch for the map sector */
       return;
     }
-    hw_tone(0); flash_put(sp, c_buf); c_dirty = 0; g_t18st[2]++;
+    FL_QUIET(); flash_put(sp, c_buf); c_dirty = 0; g_t18st[2]++;
     return;
 #else
     int ff = 1; for (int k = 0; k < 0x1000 && ff; k++) if (c_buf[k] != 0xFF) ff = 0;
@@ -698,7 +711,7 @@ COLD static void c_write_back(void)
   }
   uint32_t phys = ((uint32_t)g_map[b] << 16) | (sec & 0xFFFFu);
   WBLK_SET(b, 1);                                 /* from now on uncached (fblk_set when the buffer goes) */
-  hw_tone(0);
+  FL_QUIET();
   flash_put(phys, c_buf);
   c_dirty = 0; g_t18st[2]++;
   if (fresh) { map_save(c_buf); flash_read(phys, c_buf, 0x1000); }   /* the buffer is the scratch for the map sector */
@@ -755,11 +768,11 @@ COLD void t18_flash_erase(uint32_t a, uint32_t size)
   for (uint32_t s = a & ~0xFFFu; s < a + size; s += 0x1000u) {
     if (c_sec == s) { memset(c_buf, 0xFF, 0x1000); c_dirty = 1; continue; }
 #ifdef T18_SEC_SPARE
-    if (g_map[s >> 16] == 0xFFFFu) { uint32_t sp = s_phys(s); if (sp && !flash_isff(sp, 0x1000u)) { hw_tone(0); flash_erase4k(sp); g_t18st[2]++; } continue; }
+    if (g_map[s >> 16] == 0xFFFFu) { uint32_t sp = s_phys(s); if (sp && !flash_isff(sp, 0x1000u)) { FL_QUIET(); flash_erase4k(sp); g_t18st[2]++; } continue; }
 #endif
     if (g_map[s >> 16] == 0xFFFFu) continue;
     uint32_t phys = ((uint32_t)g_map[s >> 16] << 16) | (s & 0xFFFFu);
-    if (!flash_isff(phys, 0x1000u)) { hw_tone(0); flash_erase4k(phys); g_t18st[2]++; if (!WBLK(s >> 16)) { WBLK_SET(s >> 16, 1); fblk_set(s >> 16); } }
+    if (!flash_isff(phys, 0x1000u)) { FL_QUIET(); flash_erase4k(phys); g_t18st[2]++; if (!WBLK(s >> 16)) { WBLK_SET(s >> 16, 1); fblk_set(s >> 16); } }
   }
 }
 
@@ -1248,26 +1261,113 @@ static const uint16_t OPT_SM[8] = { 0, 10, 20, 30, 60, 120, 300, 600 };   /* scr
  * 200 ms anyway: the timing starts anew from there (no notes squeezed together). */
 #define TQ_N 32u   /* a power of two; 32 changes are more than 300 ms of any melody */
 #define TQ_LAT 300u
-static uint32_t tq_t[TQ_N]; static uint16_t tq_hz[TQ_N]; static uint32_t tq_h, tq_w, g_gms, tq_g0, tq_r0, tq_on, tq_cur, tq_quiet;
-static void tq_put(uint32_t hz) { if (tq_w - tq_h >= TQ_N) tq_h++; tq_t[tq_w % TQ_N] = g_gms; tq_hz[tq_w % TQ_N] = (uint16_t)(hz > 0xFFFFu ? 0xFFFFu : hz); tq_w++; }
-LXIP static void tq_pump(void)
+#ifdef T18_TONE_EV
+/* 1.7.7 test37: game ms in 16 bits (the queue spans less than a second; the room is for tq_c0) */
+typedef uint16_t tq_tt;
+#define TQ_D(x) ((uint32_t)(uint16_t)(x))
+static uint32_t tq_c0;   /* low 32 bits of the core's cycle count at the start of the step that runs now */
+#define TQ_C0() (tq_c0 = (uint32_t)tg18_cycles(T))
+#else
+typedef uint32_t tq_tt;
+#define TQ_D(x) (x)
+#define TQ_C0() ((void)0)
+#endif
+static tq_tt tq_t[TQ_N]; static uint16_t tq_hz[TQ_N]; static uint32_t tq_h, tq_w, g_gms, tq_g0, tq_r0, tq_on, tq_cur, tq_quiet;
+#ifdef T18_TONE_UNDER
+static uint32_t tq_hz_now;   /* the tone last put (was a static in the loop) */
+#endif
+#ifdef T18_TONE_ISR
+/* 1.7.7 test31: the queue is played from the 1 ms tick, as T7Emu (T7_TONE_ISR). From the main loop a note change
+ * waited for a pass of up to 40 ms of emulation plus a picture, and two changes due by then came at once (a short
+ * note cut or not heard). The tick runs from the PRAM (also while the flash is written), tq_pump and hw_tone too. */
+#define TQ_IRQ_OFF() uint32_t pm_; __asm__ volatile("mrs %0, primask\n cpsid i" : "=r"(pm_) :: "memory")
+#define TQ_IRQ_ON() __asm__ volatile("msr primask, %0" :: "r"(pm_) : "memory")
+#define TQ_MAIN() do { } while (0)
+#define TQ_PUMP_AT __attribute__((noinline, used))
+#else
+#define TQ_IRQ_OFF() do { } while (0)
+#define TQ_IRQ_ON() do { } while (0)
+#define TQ_MAIN() tq_pump()
+#define TQ_PUMP_AT LXIP
+#endif
+static void tq_put_at(uint32_t gms, uint32_t hz) { TQ_IRQ_OFF(); if (tq_w - tq_h >= TQ_N) tq_h++; tq_t[tq_w % TQ_N] = (tq_tt)gms; tq_hz[tq_w % TQ_N] = (uint16_t)(hz > 0x7FFFu ? 0x7FFFu : hz); tq_w++; TQ_IRQ_ON(); }
+#define tq_put(hz) tq_put_at(g_gms, (hz))
+#ifdef T18_TONE_UNDER
+/* 1.7.7 test35: game time thrown away (key after a dark spell, more than 250 ms behind): a tone sounding then would be
+ * held over the whole time skipped (test34: 2 s and more after standby). It ends where the skip starts; a tone the game
+ * still has on comes again with the next step. */
+/* 1.7.7 test36: game time thrown away (key after a dark spell, more than 250 ms behind): a mark in the queue, the
+ * playing jumps over that time too (tq_g0 += d when it gets there). The sound stays as it is, nothing is cut or held
+ * (test33 held a note over the whole time skipped: 2 s after standby; test35 cut it: clicks and gaps when the
+ * emulator lagged in a room change). Mark: hz bit 15, the ms skipped in bits 0..14. */
+static void tq_skip(uint32_t d)
+{
+  TQ_IRQ_OFF();
+  if (tq_w - tq_h >= TQ_N) tq_h++;
+  tq_t[tq_w % TQ_N] = (tq_tt)g_gms; tq_hz[tq_w % TQ_N] = (uint16_t)(0x8000u | (d > 0x7FFFu ? 0x7FFFu : d)); tq_w++;
+  g_gms += d;
+  TQ_IRQ_ON();
+}
+#endif
+#ifdef T18_TONE_EV
+/* 1.7.7 test37: every change of the buzzer from the core as it happens, at its game ms (start of the step + cycles run
+ * in it, 96 MHz master ticks). Before, the tone was looked at after each 4 ms step: a change got the step's end as its
+ * time, a 1 ms blip (the key click before the beep) was sometimes 4 ms, sometimes not there: the same sound came out
+ * different each time. */
+void t18_tone_ev(uint64_t cyc, uint32_t hz)
+{
+  if (hz > 0x7FFFu) hz = 0x7FFFu;
+  if (hz == tq_hz_now) return;
+  tq_hz_now = hz;
+  tq_put_at(g_gms + ((uint32_t)cyc - tq_c0) / 96000u, hz);
+}
+#endif
+TQ_PUMP_AT static void tq_pump(void)
 {
   uint32_t now = g_ms;
+#ifdef T18_TONE_UNDER
+  /* test33/36: the playing went past the game time already run (the emulator far behind): the note ends there, it
+   * never comes back (test35 switched it off and on again: crackling) */
+  if (tq_h == tq_w) {
+    if (tq_on && tq_cur && (int32_t)((now - tq_r0) - TQ_D(g_gms - tq_g0)) > 60) { tq_cur = 0; hw_tone(0); tq_quiet = now; }
+    if (tq_on && !tq_cur && now - tq_quiet > 1000u) tq_on = 0;
+    return;
+  }
+#else
   if (tq_h == tq_w) { if (tq_on && !tq_cur && now - tq_quiet > 1000u) tq_on = 0; return; }
+#endif
   if (!tq_on) { tq_on = 1; tq_g0 = tq_t[tq_h % TQ_N]; tq_r0 = now + TQ_LAT; }
   while (tq_h != tq_w) {
-    uint32_t i = tq_h % TQ_N, due = tq_r0 + (tq_t[i] - tq_g0);
+    uint32_t i = tq_h % TQ_N, due = tq_r0 + TQ_D(tq_t[i] - tq_g0);
     int32_t late = (int32_t)(now - due);
     if (late < 0) break;
+#ifdef T18_TONE_UNDER
+    if (tq_hz[i] & 0x8000u) { tq_g0 += tq_hz[i] & 0x7FFFu; tq_h++; continue; }   /* skipped game time: jump over it */
+    /* came late anyway (more than 150 ms): timing anew with the full lead. An end of a note at once, a new note waits
+     * for the new timing (the old one stops now, else it would sound through the wait) */
+    if (late > 150) {
+      tq_g0 = tq_t[i]; tq_r0 = now + TQ_LAT;
+      if (tq_hz[i]) { if (tq_cur) { tq_cur = 0; hw_tone(0); tq_quiet = now; } break; }
+    }
+#else
     if (late > 200) { tq_g0 = tq_t[i]; tq_r0 = now; }
+#endif
     tq_cur = tq_hz[i]; hw_tone(tq_cur); if (!tq_cur) tq_quiet = now; tq_h++;
   }
 }
+#ifdef T18_TONE_ISR
+__attribute__((noinline, used)) static void tq_tick(void) { tq_pump(); }
+/* leaving: the queue emptied, the tick then has nothing to play (no flag: the HOLE region is full) */
+static void tq_stop(void) { TQ_IRQ_OFF(); tq_h = tq_w; tq_cur = 0; hw_tone(0); TQ_IRQ_ON(); }
+#endif
 #endif
 #ifdef T18_DIM
 /* 1.6.13 test7: dimming as in T7Emu (bits 12-14 dim after, 8-11 dim to, set on the device): the backlight goes down
  * to the chosen percent after that time without a key; the first key then only brings the light back */
 static uint32_t g_dim_ms; static uint8_t g_dimd;
+#ifdef T18_CARE_ALL
+static uint8_t g_cc;   /* bit 0: done in this RTC step, bit 1: a short C is due, bit 2: pressing since bits 4-7 (g_ms >> 4) */
+#endif
 #endif
 COLD static void opt_apply(uint32_t f) { g_hw_vol = (0x0312u >> (((f >> 16) & 3u) * 4u)) & 15u; g_hw_dim = (f >> 18) & 3u; g_scr_ms = OPT_SM[(f >> 20) & 7u] * 1000u;
 #ifdef T18_DIM
@@ -1295,12 +1395,32 @@ COLD static void opt_load(void)
   uint32_t a = s[0], b = s[1], c = s[2], d = s[3];
 #ifdef T18_DIM
   /* the device-only dim bits stay when the Studio's bits were changed */
+#ifdef AUTO_CARE
+  int ok = a == OPT_MAGIC && d == (a ^ b ^ c) && !(c & ~0xF7FFF07u);   /* 1.7.7 AUTO_CARE: bit 2 stays as well */
+  g_opt = ok && b == opt_studio() ? c : opt_studio() | (ok ? c & 0xFF07u : 0u);
+#else
   int ok = a == OPT_MAGIC && d == (a ^ b ^ c) && !(c & ~0xF7FFF03u);
   g_opt = ok && b == opt_studio() ? c : opt_studio() | (ok ? c & 0xFF03u : 0u);
+#endif
 #else
   g_opt = (a == OPT_MAGIC && b == opt_studio() && d == (a ^ b ^ c) && !(c & ~0xF7F0000u)) ? c : opt_studio();
 #endif
 }
+#if defined(AUTO_CARE) && defined(CARE_WIN)
+/* 1.7.7 CARE_WIN (carewin.h): the schedule as the fifth word of the settings sector (to, from, days, 0x57 = on a
+ * schedule); read from the flash when needed (the RAM is full). Older sectors have 0xFFFFFFFF there: always. */
+#include "../../../emu/src/emu/carewin.h"
+#define CW_MARK 0x57u
+COLD static uint32_t cw_word(void) { return ((const volatile uint32_t *)XIP_PTR(OPT_SEC))[4]; }
+COLD static void opt_store_w(uint32_t w)
+{
+  c_release(); hw_tone(0);
+  uint32_t *h = (uint32_t *)c_buf; memset(c_buf, 0xFF, 0x1000);
+  h[0] = OPT_MAGIC; h[1] = opt_studio(); h[2] = g_opt; h[3] = h[0] ^ h[1] ^ h[2]; h[4] = w;
+  flash_put(OPT_SEC, c_buf);
+}
+COLD static void opt_store(void) { opt_store_w(cw_word()); }
+#else
 COLD static void opt_store(void)
 {
   c_release(); hw_tone(0);
@@ -1308,6 +1428,7 @@ COLD static void opt_store(void)
   h[0] = OPT_MAGIC; h[1] = opt_studio(); h[2] = g_opt; h[3] = h[0] ^ h[1] ^ h[2];
   flash_put(OPT_SEC, c_buf);
 }
+#endif
 #endif
 #endif
 COLD static void session_drop(void) { if (!flash_isff(SAVE + T18_SESS_SEC, 16)) flash_erase4k(SAVE + T18_SESS_SEC); }
@@ -1332,12 +1453,34 @@ COLD static int session_load(uint32_t *saved_rtc)
 
 #ifdef T18_GROW
 static int g_grow;
+#if defined(T18_CARE) && defined(AUTO_CARE) && defined(CARE_WIN)
+/* inside the window (or not on a schedule)? Local time of the Paradise */
+COLD static int cw_ok(void)
+{
+  uint32_t w = cw_word();
+  if ((w >> 24) != CW_MARK) return 1;
+  return cw_open(g_para ? g_para + (rtc_now() - g_para_cnt) : 0u, (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w);
+}
+/* the three values in one line of six digits: first and last day (1 = Monday .. 7 = Sunday), start and end hour,
+ * e.g. 15 07 17 = Monday to Friday, 7:00 to 17:00 */
+COLD static void cw_edit(uint32_t *w, int en)
+{
+  uint32_t s = cw_days((uint8_t)(*w >> 16)), v = (((s >> 4) + 1u) * 10u + (s & 15u) + 1u) * 10000u + cw_from((uint8_t)(*w >> 8)) * 100u + cw_to((uint8_t)*w);
+  if (!hw_num_edit(en ? "DAYS FROM UNTIL" : "TAGE VON BIS", &v, 6, 772424u, en)) return;
+  uint32_t a = v / 100000u, b = v / 10000u % 10u, f = v / 100u % 100u, t = v % 100u;
+  if (a - 1u > 6u || b - 1u > 6u) { a = 1u; b = 5u; }
+  *w = (CW_MARK << 24) | ((a - 1u) << 20) | ((b - 1u) << 16) | ((f < 24u ? f : 7u) << 8) | (t - 1u < 24u ? t : 17u);
+}
+#endif
 COLD static void grow_end(int ok);
 #endif
 COLD static void leave(int save)
 {
 #ifdef CLK_ECO
   hw_clk_shift(0, CORE_HZ);
+#endif
+#ifdef T18_TONE_ISR
+  tq_stop();   /* the tick no longer plays the queue */
 #endif
   hw_tone(0);
 #ifdef T18_GROW
@@ -1468,6 +1611,45 @@ static uint32_t g_grow_st = 0xFFu, g_grow_hold;
 #define PA_OK() (g_cfg.param_addr >= 0xF8000000u && g_cfg.param_addr - 0xF8000000u < T18_SRAM_SIZE - 0x200u)
 static uint32_t pa_rd(uint32_t o, int n) { uint32_t v = 0, a = g_cfg.param_addr - 0xF8000000u + o; for (int i = 0; i < n; i++) v |= (uint32_t)*t18_sram_rp(a + i) << (8 * i); return v; }
 static void pa_wr(uint32_t o, uint32_t v, int n) { uint32_t a = g_cfg.param_addr - 0xF8000000u + o; for (int i = 0; i < n; i++) t18_sram_wr(a + i, (v >> (8 * i)) & 0xFFu, 1); }
+#if defined(T18_CARE) && defined(AUTO_CARE)
+/* 1.7.7 AUTO_CARE: FULL CARE (full != 0) and, while switched on (options bit 2), every 2 RTC seconds the same, but only
+ * what is missing (hunger below 6, mood below its top, illness, calls); the hunger timer stays. Hatched and alive only. */
+#ifdef T18_CARE_ALL
+/* 1.7.7 test9 T18_CARE_ALL: poop too (Param +0x24, its copies follow while the Tama is awake), call bit 4 (poop).
+ * The room still shows the poop until the game draws it again: a short C does it (only with the screen on, it would
+ * wake a sleeping Tama). The dirty flat (vacuum, mop) needs bought items and stays the player's. */
+#if !(defined(HW_OPTS) && defined(T18_DIM))
+static uint8_t g_cc;   /* else next to g_dimd (a gap there, the RAM is full) */
+#endif
+#endif
+COLD static void care_now(int full)
+{
+  if (!(pa_rd(0x52, 1) >= 1u && !(pa_rd(0x16, 1) & 0x10u))) return;
+  if (full) { pa_wr(0x05, 6, 1); pa_wr(0x06, 0, 2); } else if (pa_rd(0x05, 1) < 6u) pa_wr(0x05, 6, 1);
+  { uint32_t m = pa_rd(0x52, 1) >= 4u ? 100u : 30u; if (full || pa_rd(0x11, 1) < m) pa_wr(0x11, m, 1); }
+#ifdef T18_CARE_TOOTH
+  { uint32_t fl = pa_rd(0x16, 1); if (fl & 0x81u) { pa_wr(0x16, fl & 0x7Eu, 1); pa_wr(0x18, 0, 2);
+#ifdef T18_CARE_ALL
+      g_cc |= 2u;
+#endif
+    } }
+#else
+  { uint32_t fl = pa_rd(0x16, 1); if (fl & 1u) { pa_wr(0x16, fl & 0xFEu, 1); pa_wr(0x18, 0, 2); } }
+#endif
+#ifdef T18_CARE_ALL
+  if (pa_rd(0x24, 1)) { pa_wr(0x24, 0, 1); g_cc |= 2u; }
+#ifdef T18_CARE_BATH
+  /* 1.7.7: days without a bath (+1 each morning, the bath in the game sets 0; from 1 the Tama is dirty).
+   * Like the other values it only holds while the game is awake: asleep, the game reloads Param every minute. */
+  if (pa_rd(0x6C, 1)) { pa_wr(0x6C, 0, 1); g_cc |= 2u; }
+#endif
+  { uint32_t c = pa_rd(0x0C, 1); if (c & 0x0Fu) pa_wr(0x0C, c & ~0x0Fu, 1); }   /* calls: hunger 1, mood 2, poop 4, ill 8 */
+  if (full) g_cc |= 2u;
+#else
+  { uint32_t c = pa_rd(0x0C, 1); if (c & 0x0Bu) pa_wr(0x0C, c & ~0x0Bu, 1); }   /* calls: hunger 1, mood 2, ill 8 */
+#endif
+}
+#endif
 COLD static void grow_end(int ok)
 {
   tg18_set_clock_mult(T, 1);
@@ -1622,8 +1804,60 @@ void tg18_link_out(const uint8_t *d, int n) { lk_tx('N', d, n > 60 ? 60 : n); }
 /* test7: visits between two Paradise (CONNECTION, TAMAGOTCHI): the infrared bytes go 1:1 over the contacts as 'I'
  * frames (both Paradise plugged together at the top) */
 void tg18_link_ir_out(uint8_t b) { Link *k = LK; k->ir[k->irn++] = b; if (k->irn >= sizeof k->ir) { lk_tx('I', k->ir, k->irn); k->irn = 0; } }
+#ifdef T18_LINK_IRSEQ
+/* 1.7.7 test22: a playdate between two Paradise stopped at "CONNECTING" (reported; nachgestellt with two emulated
+ * Paradise): every infrared frame up to 36 bytes went through, the 509-byte frame with the Tama never (the other side
+ * answered RR, CRC wrong). Such a frame comes in 36-byte pieces; the next piece was only taken at the next lk_poll
+ * (between the 4 ms runs), and the run is faster than the wall clock, so it ran dry: gaps inside the frame. Now
+ * the next piece is taken right when the last one is used up (from the ring, if it is complete there), and a new
+ * frame starts only with a piece in hand behind it (or its end, or after two polls): the gaps are gone. */
+LXIP static int lk_peek_ir(Link *k)
+{
+  uint8_t h = k->rh, t = k->rt, n = (uint8_t)((t - h) & 127u);
+  if (n < 4u || k->st || (k->rx[h] != 0xA5 && k->rx[h] != 0x5A)) return 0;
+  uint8_t ty = k->rx[(h + 1u) & 127u], len = k->rx[(h + 2u) & 127u];
+  if ((ty != 'I' && ty != 'H') || len > 64u || n < (uint8_t)(len + 4u) || (ty == 'I' && !len)) return 0;
+  uint8_t s = (uint8_t)(ty + len);
+  for (uint8_t i = 0; i < len; i++) s = (uint8_t)(s + k->rx[(h + 3u + i) & 127u]);
+  if (s != k->rx[(h + 3u + len) & 127u]) return 0;   /* lk_poll drops it */
+  return ty == 'H' ? -(int)(len + 4u) : len;          /* the other Paradise's hello: nothing to do with it */
+}
+LXIP static int lk_take_ir(Link *k)
+{
+  int len;
+  while ((len = lk_peek_ir(k)) < 0) k->rh = (uint8_t)((k->rh - len) & 127u);
+  if (!len) return 0;
+  for (int i = 0; i < len; i++) k->f[i] = k->rx[(k->rh + 3u + (unsigned)i) & 127u];
+  k->rh = (uint8_t)((k->rh + 4u + (unsigned)len) & 127u);
+  k->ip = 0; k->in = (uint8_t)len; k->pend = 2;
+  return 1;
+}
+LXIP static int lk_has_end(Link *k) { for (int i = k->ip; i < k->in; i++) if (k->f[i] == 0xC1) return 1; return 0; }
+#define IR_GO pad[0]      /* the piece may be fed */
+#define IR_MID pad[1]     /* inside a frame (a C0 came, its C1 not yet) */
+#define IR_WAIT pad2[0]   /* polls waited with a new frame's first piece */
+int tg18_link_ir_avail(void) { Link *k = LK; return k->pend == 2 && k->IR_GO; }
+int tg18_link_ir_late(void) { Link *k = LK; return (uint8_t)((k->rt - k->rh) & 127u) >= 48u; }
+int tg18_link_ir_in(uint8_t *b)
+{
+  Link *k = LK;
+  if (k->pend != 2 || !k->IR_GO) return 0;
+  *b = k->f[k->ip++];
+  if (*b == 0xC0) k->IR_MID = 1; else if (*b == 0xC1) k->IR_MID = 0;
+  if (k->ip >= k->in) { k->pend = 0; k->IR_GO = 0; if (lk_take_ir(k)) k->IR_GO = 1; }   /* the next piece right away */
+  return 1;
+}
+/* after lk_poll took an 'I' frame: feed it now (inside a frame, or it holds the end, or one more is waiting), else
+ * at most two polls later */
+LXIP static void lk_ir_go(Link *k)
+{
+  if (k->pend != 2 || k->IR_GO) return;
+  if (k->IR_MID || lk_has_end(k) || lk_peek_ir(k) > 0 || ++k->IR_WAIT >= 2u) { k->IR_GO = 1; k->IR_WAIT = 0; }
+}
+#else
 int tg18_link_ir_avail(void) { Link *k = LK; return k->pend == 2; }
 int tg18_link_ir_in(uint8_t *b) { Link *k = LK; if (k->pend != 2) return 0; *b = k->f[k->ip++]; if (k->ip >= k->in) k->pend = 0; return 1; }
+#endif
 COLD static void lk_init(void)
 {
   memset(LK, 0, sizeof(Link));
@@ -1655,6 +1889,9 @@ LXIP static void lk_poll(uint32_t now)
       break;
     }
   }
+#ifdef T18_LINK_IRSEQ
+  lk_ir_go(k);
+#endif
 #ifdef T18_LINK_PEND
   /* 1.7.6: while a write waits for the game (pend), the pings behind it stay unread in the ring: the 4 s ran out when
    * the game took longer (reported: "fail" at "now getting married"). Waiting bytes count as the page being there. */
@@ -1729,10 +1966,27 @@ static void main_loop(int restored)
 #ifdef T18_PW
         pw_full();
 #endif
+#ifdef T18_TONE_ISR
+        tq_stop();
+#endif
         hw_tone(0);
         if (c_dirty) c_write_back();
         note_save(); session_save(); BAT_PIC_SHOW(); hw_backlight(0);
         for (;;) { hw_wdt_feed(); __asm__ volatile("wfi"); } } } }
+#endif
+#if defined(T18_CARE) && defined(AUTO_CARE)
+#ifdef CARE_WIN
+#define CW_OK() cw_ok()
+#else
+#define CW_OK() 1
+#endif
+#ifdef T18_CARE_ALL
+    { uint32_t r = REG(0x45000304u);   /* AUTO_CARE: every 2 RTC seconds (bit 0 of g_cc: the RAM is full) */
+      if (r & 1u) g_cc &= ~1u; else if (!(g_cc & 1u)) { g_cc |= 1u; if ((g_opt & 4u) && PA_OK() && CW_OK()) care_now(0); } }
+#else
+    { static uint8_t act; uint32_t r = REG(0x45000304u);   /* AUTO_CARE: every 2 RTC seconds (one byte: the RAM is full) */
+      if (r & 1u) act = 0; else if (!act) { act = 1; if ((g_opt & 4u) && PA_OK() && CW_OK()) care_now(0); } }
+#endif
 #endif
     u32 b = hw_buttons();
 #ifdef T18_KEY_LATCH
@@ -1743,12 +1997,21 @@ static void main_loop(int restored)
       if (kh) { if ((int32_t)(emu_ms - kh_end) < 0) b |= kh; else kh = 0; } }
 #endif
     if (lock) { if (b) b = 0; else lock = 0; }         /* wait until A+C from the start are released */
+#if defined(T18_CARE_ALL) && defined(AUTO_CARE)
+    if (g_cc & 6u) { uint32_t t = (g_ms >> 4) & 15u;
+      if (!tg18_power(T)) g_cc &= 1u;
+      else if (g_cc & 2u) g_cc = (uint8_t)((g_cc & 1u) | 4u | (t << 4));
+      else if (((t - (g_cc >> 4)) & 15u) < 10u) b |= BTN_C; else g_cc &= 1u; }
+#endif
 #ifdef T18_PW
     /* 1.6.13 test1: the game sleeps (screen dark, waits for its alarm or a key), no key, no tone, no link, no grow-up:
      * 12 MHz from the internal RC, deep sleep once caught up (above) */
     int pw_quiet = bl == 0 && !tg18_power(T) && !b && !g_hw_tone_hz
 #ifdef T18_TONE_Q
       && tq_h == tq_w
+#endif
+#ifdef T18_TONE_UNDER
+      && !tq_cur   /* test35: a note held quiet (emulator behind) is still a note */
 #endif
 #ifdef T18_LINK
       && !(LK->last_rx && now - LK->last_rx < 30000u)
@@ -1818,27 +2081,48 @@ static void main_loop(int restored)
 #ifdef T18_MENU_QUIET
         /* 1.7.2 test27: the game stands still in the settings: a tone it was playing went on the whole time (Bernd).
          * Quiet now, and the queued notes of that moment are dropped (they would come late afterwards) */
-        hw_tone(0);
 #ifdef T18_TONE_Q
-        tq_h = tq_w; tq_on = 0; tq_cur = 0;
+        { TQ_IRQ_OFF(); tq_h = tq_w; tq_on = 0; tq_cur = 0; hw_tone(0); TQ_IRQ_ON(); }
+#else
+        hw_tone(0);
 #endif
 #endif
 #if defined(T18_GROW) && defined(T18_CARE)
         /* test30: Tamapoints (Param +0x20, u16; the firmware keeps its save block 0x7FE000 as a copy of Param) and
          * full care (hunger 6, mood 30 or 100 as an adult, illness gone, calls for both cleared) */
         int en = T18_EN();
-#ifdef ASK_LANG
+#if defined(ASK_LANG) && defined(AUTO_CARE)
+#ifdef CARE_WIN
+#define CW_ON_TXT ((cw_word() >> 24) == CW_MARK ? "AUTOPFLEGE ZEITPLAN|AUTO CARE SCHEDULE" : "AUTOPFLEGE AN|AUTO CARE ON")
+#else
+#define CW_ON_TXT "AUTOPFLEGE AN|AUTO CARE ON"
+#endif
+        const char *ex[4] = { (PA_OK() && g_grow == -2) ? "ERWACHSEN|GROW UP" : 0, PA_OK() ? "TAMAPOINTS" : 0,
+                              PA_OK() ? "PFLEGE VOLL|FULL CARE" : 0, PA_OK() ? ((g_opt & 4u) ? CW_ON_TXT : "AUTOPFLEGE AUS|AUTO CARE OFF") : 0 };
+#elif defined(ASK_LANG)
         const char *ex[3] = { (PA_OK() && g_grow == -2) ? "ERWACHSEN|GROW UP" : 0, PA_OK() ? "TAMAPOINTS" : 0,
                               PA_OK() ? "PFLEGE VOLL|FULL CARE" : 0 };
 #else
         const char *ex[3] = { (PA_OK() && g_grow == -2) ? (en ? "GROW UP" : "ERWACHSEN") : 0, PA_OK() ? "TAMAPOINTS" : 0,
                               PA_OK() ? (en ? "FULL CARE" : "PFLEGE VOLL") : 0 };
 #endif
-        uint32_t n = hw_opts_menu_xn(g_opt, en, ex, 3);
+        uint32_t n = hw_opts_menu_xn(g_opt, en, ex, sizeof ex / sizeof ex[0]);
         if (n & 3u) en = (n & 3u) == 2u;   /* the language may have been changed in the menu */
         if (n & 0x80000000u) {
           uint32_t w = (n >> 28) & 7u; n &= 0x0FFFFFFFu;
           if (w == 0) grow_menu(en);
+#ifdef AUTO_CARE
+#ifdef CARE_WIN
+          else if (w == 3) { uint32_t cw = cw_word();   /* CARE_WIN: off -> on -> on a schedule (asked) -> off */
+            if (!(n & 4u)) { n |= 4u; cw &= 0x00FFFFFFu; }
+            else if ((cw >> 24) != CW_MARK) { cw = (cw & 0x00FFFFFFu) | (CW_MARK << 24); cw_edit(&cw, en); }
+            else n &= ~4u;
+            g_opt = n; opt_apply(n); opt_store_w(cw); if ((n & 4u) && cw_ok()) care_now(0); }
+#else
+          else if (w == 3) { n ^= 4u; if (n & 4u) care_now(0); }   /* AUTO_CARE: on or off (stored with the settings below) */
+#endif
+          else if (w == 2) care_now(1);
+#endif
           else if (w == 1) { uint32_t v = pa_rd(0x20, 2); if (hw_num_edit("TAMAPOINTS", &v, 5, 65535u, en)) pa_wr(0x20, v, 2); }
           else if (pa_rd(0x52, 1) >= 1u && !(pa_rd(0x16, 1) & 0x10u)) {      /* hatched and alive */
             pa_wr(0x05, 6, 1); pa_wr(0x06, 0, 2);
@@ -1867,7 +2151,7 @@ static void main_loop(int restored)
         /* 1.7.4 test5 (Bernd: after the settings the picture was split): the game stood still in the middle of a fill,
          * half of it new, half old. That fill is finished first (at most 1 s of game time; the time in the menu is
          * dropped anyway), then the whole picture goes out. */
-        for (uint32_t k = 0; t18_hle_busy() && k < 250u; k++) { tg18_run_us(T, 4000u); emu_ms += 4u; pool_watch(); }
+        for (uint32_t k = 0; t18_hle_busy() && k < 250u; k++) { TQ_C0(); tg18_run_us(T, 4000u); emu_ms += 4u; pool_watch(); }
 #endif
         present(1); }
       wheel_ms = 0; }
@@ -1880,7 +2164,7 @@ static void main_loop(int restored)
 #endif
 #ifdef HW_OPTS
     /* screen off after a while without a key (set in the Studio): the first key only wakes it */
-    { static int swallow;
+    { static T18_FLAG8 swallow;
 #ifdef T18_DIM
 #ifdef T18_SWALLOW_LIT
       /* 1.7.2 test11: the first key only lights the screen when the game's screen is on; when the game sleeps (its
@@ -1949,6 +2233,9 @@ static void main_loop(int restored)
       if ((b & 7u) && !kb0 && bl == 0 && tg18_power(T) && (int32_t)(now - emu_ms) > 20) {
 #endif
         uint32_t d = now - emu_ms - 4u; g_t18st[1] += d; emu_ms += d; g_lost += d;
+#ifdef T18_TONE_UNDER
+        tq_skip(d);   /* 1.7.7 test33: the dropped time also for the tones (else the beep of this key came late: too long) */
+#endif
 #ifdef T18_KDBG
         g_t18st[6]++; g_t18st[7] = d;
 #endif
@@ -1966,7 +2253,7 @@ static void main_loop(int restored)
         g_t18st[6] += 0x10000u;
 #endif
         while ((int32_t)(now - emu_ms) >= 4) { uint32_t st = (now - emu_ms) & ~3u; if (st > 64u) st = 64u;
-          tg18_run_us_off(T, st * 1000u, pw_full); emu_ms += st; g_t18st[0] += st; sp_emu += st;
+          TQ_C0(); tg18_run_us_off(T, st * 1000u, pw_full); emu_ms += st; g_t18st[0] += st; sp_emu += st;
 #ifdef T18_TONE_Q
           g_gms += st;
 #endif
@@ -1996,7 +2283,7 @@ static void main_loop(int restored)
     { uint32_t t1 = g_ms;
       while (!tg18_power(T) && !b && (int32_t)(now - emu_ms) >= 4 && g_ms - t1 < 40u) {
         uint32_t st = (now - emu_ms) & ~3u; if (st > 8u) st = 8u;
-        tg18_run_us_off(T, st * 1000u, pw_full); emu_ms += st; g_t18st[0] += st; sp_emu += st;
+        TQ_C0(); tg18_run_us_off(T, st * 1000u, pw_full); emu_ms += st; g_t18st[0] += st; sp_emu += st;
 #ifdef T18_TONE_Q
         g_gms += st;
 #endif
@@ -2013,6 +2300,9 @@ static void main_loop(int restored)
       static uint32_t g_lost;
 #endif
       uint32_t d = now - 250u - emu_ms; g_t18st[1] += d; emu_ms += d; g_lost += d;
+#ifdef T18_TONE_UNDER
+      tq_skip(d);   /* 1.7.7 test33: as above */
+#endif
       if (g_lost >= 1000u) { tg18_advance_offline(T, (int64_t)(g_lost / 1000u)); g_lost %= 1000u; }   /* the game clock keeps up */
     }
 #ifdef T18_CPU_ADAPT
@@ -2046,7 +2336,7 @@ static void main_loop(int restored)
     uint32_t cu = now;
 #endif
     while ((int32_t)(cu - emu_ms) >= 4 && g_ms - t0 < 40u) {
-      tg18_run_us(T, 4000);
+      TQ_C0(); tg18_run_us(T, 4000);
       pool_watch();
 #ifdef T18_LINK
       lk_poll(g_ms);
@@ -2175,12 +2465,19 @@ static void main_loop(int restored)
 #endif
         ic0 = ic; cy0 = cy; }
 #endif
-      static uint32_t hz_now;
-      uint32_t hz = tg18_tone_hz(T);
-#ifdef T18_TONE_Q
-      if (hz != hz_now) { hz_now = hz; tq_put(hz); }
-      tq_pump();
+#ifdef T18_TONE_UNDER
+#define hz_now tq_hz_now
 #else
+      static uint32_t hz_now;
+#endif
+#ifdef T18_TONE_EV
+      TQ_MAIN();   /* the changes came from the core while it ran (t18_tone_ev) */
+#elif defined(T18_TONE_Q)
+      uint32_t hz = tg18_tone_hz(T);
+      if (hz != hz_now) { hz_now = hz; tq_put(hz); }
+      TQ_MAIN();
+#else
+      uint32_t hz = tg18_tone_hz(T);
       if (hz != hz_now) { hz_now = hz; hw_tone(hz); }
 #endif
     }
@@ -2188,7 +2485,7 @@ static void main_loop(int restored)
     { uint32_t used = (emu_ms - cu_e0) * 4u; cu_q = cu_q > used ? cu_q - used : 0; }
 #endif
 #ifdef T18_TONE_Q
-    tq_pump();
+    TQ_MAIN();
 #endif
 #ifdef T18_FLUSH_IDLE
     /* the guest's last written sector stayed in the buffer until leaving: lost when the power went */
@@ -2303,7 +2600,7 @@ static void main_loop(int restored)
 #endif
     }
     /* caught up: sleep until the next tick */
-    { static uint32_t g0 = 0xFFFFFFFFu; static int tick_ok;
+    { static uint32_t g0 = 0xFFFFFFFFu; static T18_FLAG8 tick_ok;
       if (g0 == 0xFFFFFFFFu) g0 = g_ms;
       if (!tick_ok && g_ms != g0) tick_ok = 1;
 #ifdef T18_PROF_OVL

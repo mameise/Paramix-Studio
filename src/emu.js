@@ -64,6 +64,11 @@ function b64(s) {
 // 1.7.4 test2: ID_STRAP_ON: the Tamagotchi iD firmwares (also Lovely Melody) read the debug pin the other way round than the
 // Plus Color; flags bit 13 tells TamaEmu to leave the pin on "no debug"
 const ID_STRAP_ON = true, ID_STRAP = 0x2000;
+// 1.7.7 test34 HEXA_STRAP: Hexagontchi (a Plus Color firmware, reset vector 0x00C4215E) reads the debug pin like the iD
+// (as maragotchi/tamaemu, profile plus-color-hexa); before it started in debug mode
+const HEXA_STRAP = true, HEXA_VEC = 0x00C4215E;
+const hexaFirmware = (g) => HEXA_STRAP && !!g && g.length >= 4 && g.length <= 0x400000 && u32(g, 0) === HEXA_VEC;
+const strapFirmware = (g) => idFirmware(g) || hexaFirmware(g);
 function idFirmware(g) {
   if (!ID_STRAP_ON || !g || g.length > 0x400000) return false;
   const t = [0x54, 0x41, 0x4D, 0x41, 0x47, 0x4F, 0x00];   // "TAMAGO\0", only in the iD firmwares
@@ -137,6 +142,21 @@ function sparseOk(dev, b) {
   const D = DEVICES[dev]; if (!D || b === D.par || (HOT[dev] || []).includes(b) || (SPARSE_SKIP[dev] || []).includes(b)) return false;
   return !(DLC_DEV[dev] || []).some((k) => b >= k.base >> 16 && b <= (k.base + k.n * k.size - 1) >> 16);
 }
+/* 1.7.7 test31 PG_BIG: the program keeps up to PG_CAP spare pages where the room behind the firmware holds them (iD L:
+ * about 2 pages per item bought; 64 were full after some 20 items, then the game's writes were lost: items without text,
+ * doubled, all the same). Pages 64.. sit behind the LZ_GONE words; a table of up to 64 pages is as before. */
+const PG_BIG = true, PG_OLD = 64, PG_CAP = PG_BIG ? 200 : 64, PG_WANT = 120, PG_FIX = 64;
+const pgRoom = (lo, hi) => Math.min(PG_CAP, (hi - (lo + 0x2000)) >> 13);
+const pgEnt = (i) => i < PG_OLD ? 16 + 2 * i : 16 + 2 * PG_OLD + 20 + 2 * (i - PG_OLD);
+/* the spare table at lo (room up to hi): { n, vp } or null (none or not valid) */
+function pgTable(rom, lo, hi) {
+  const room = (hi - (lo + 0x2000)) >> 13; if (room <= 0 || u32(rom, lo) !== 0x50584D50) return null;
+  const n = u32(rom, lo + 4);
+  if (n !== Math.min(PG_OLD, room) && !(PG_BIG && n > PG_OLD && n === Math.min(PG_CAP, room))) return null;
+  let x = (0x50584D50 ^ Math.imul(n, 0x9E3779B1)) >>> 0; const vp = [];
+  for (let i = 0; i < Math.max(n, PG_OLD); i++) { const v = rom[lo + pgEnt(i)] | (rom[lo + pgEnt(i) + 1] << 8); vp.push(v); x = (((x << 5) | (x >>> 27)) ^ v) >>> 0; }
+  return u32(rom, lo + 8) === x ? { n, vp } : null;
+}
 /* GUEST_SPARSE: the firmware parts a TamaEmu in the menu keeps as spare pages, back into its guest (as SV.emuGuestAsync
  * reads them; only blocks that can be paged and at most SPARSE_MAX parts, so the pet's own writes elsewhere stay on the
  * device as before) */
@@ -144,10 +164,15 @@ function guestPagesIn(rom, c, g) {
   if (!GUEST_SPARSE || !c.spareEnd) return;
   const lo = (c.guestOff + c.guestSize + 0x1FFF) & ~0x1FFF, hi = c.spareEnd & ~0x1FFF;
   if (hi < lo + 0x4000 || hi > rom.length) return;
-  const data = lo + 0x2000, n = Math.min(64, (hi - data) >> 13);
-  let x = (0x50584D50 ^ Math.imul(n, 0x9E3779B1)) >>> 0;
-  const vp = []; for (let i = 0; i < 64; i++) { const v = rom[lo + 16 + 2 * i] | (rom[lo + 17 + 2 * i] << 8); vp.push(v); x = (((x << 5) | (x >>> 27)) ^ v) >>> 0; }
-  if (u32(rom, lo) !== 0x50584D50 || u32(rom, lo + 4) !== n || u32(rom, lo + 8) !== x) return;
+  const data = lo + 0x2000;
+  let n, vp;
+  if (PG_BIG) { const t = pgTable(rom, lo, hi); if (!t) return; n = t.n; vp = t.vp; }
+  else {
+    n = Math.min(64, (hi - data) >> 13);
+    let x = (0x50584D50 ^ Math.imul(n, 0x9E3779B1)) >>> 0;
+    vp = []; for (let i = 0; i < 64; i++) { const v = rom[lo + 16 + 2 * i] | (rom[lo + 17 + 2 * i] << 8); vp.push(v); x = (((x << 5) | (x >>> 27)) ^ v) >>> 0; }
+    if (u32(rom, lo) !== 0x50584D50 || u32(rom, lo + 4) !== n || u32(rom, lo + 8) !== x) return;
+  }
   const per = new Map();
   // 1.7.3 test21 LZ_GONE: packed blocks the pet erased read empty, with all their written parts (as on the device)
   const gone = new Set(); { const t = rom.subarray(lo, lo + 164), o = 144; let gx = 0x454E4F47; for (let i = 0; i < 4; i++) gx = (gx ^ u32(t, o + 4 * i)) >>> 0;
@@ -289,7 +314,7 @@ function packGuest(fw, dev, opts = {}) {
   const need = (nb, np) => np ? ((((nb << 16) + 0x1FFF) & ~0x1FFF) + 0x2000 + ((np + PG_RES) << 13)) : (nb << 16) + SPARE_MIN;
   let paged = [], lzb = [];
   const lzBig = BIG_LZ && GUEST_LZ && opts.lz && !opts.lzOnly && !!LZ_WARM[dev] && need(used.length, 0) > room;
-  if (need(used.length, 0) > room && !lzBig) {
+  if (need(used.length, 0) > room && !lzBig && !(SPARE_FEW && opts.lzOnly)) {   // SPARE_FEW: lzOnly packs, it does not page
     const cand = used.filter((b) => b !== D.par).map((b) => ({ b, p: parts(b) })).sort((x, y) => x.p.length - y.p.length);
     let nb = used.length, np = 0;
     for (const c of cand) {
@@ -328,15 +353,16 @@ function packGuest(fw, dev, opts = {}) {
 /** Spare pages of the guest behind the packed firmware: table (as state.c of the device) and 8 KB parts. */
 function putPages(out, gOff, gEnd, blobLen, pages) {
   const lo = (gOff + blobLen + 0x1FFF) & ~0x1FFF, hi = gEnd & ~0x1FFF, data = lo + 0x2000;
-  const n = Math.min(64, (hi - data) >> 13);
+  // PG_BIG: up to 64 pages the table as before (the program takes the rest of the room itself), more: the long table
+  const n = PG_BIG && pages.length > PG_OLD ? pgRoom(lo, hi) : Math.min(64, (hi - data) >> 13);
   if (pages.length > n) throw new Error('no room for the spare pages');
-  const vp = new Array(64).fill(0xFFFF);
+  const vp = new Array(Math.max(n, 64)).fill(0xFFFF);
   pages.forEach((p, i) => { vp[i] = p.v; out.set(p.data, data + (i << 13)); });
   let x = (0x50584D50 ^ Math.imul(n, 0x9E3779B1)) >>> 0;
-  for (let i = 0; i < 64; i++) x = (((x << 5) | (x >>> 27)) ^ vp[i]) >>> 0;
+  for (let i = 0; i < vp.length; i++) x = (((x << 5) | (x >>> 27)) ^ vp[i]) >>> 0;
   out.fill(0xFF, lo, lo + 0x1000);
   w32(out, lo, 0x50584D50); w32(out, lo + 4, n); w32(out, lo + 8, x); w32(out, lo + 12, 0);
-  vp.forEach((v, i) => { out[lo + 16 + 2 * i] = v & 255; out[lo + 17 + 2 * i] = v >> 8; });
+  vp.forEach((v, i) => { out[lo + pgEnt(i)] = v & 255; out[lo + pgEnt(i) + 1] = v >> 8; });
 }
 
 /** Is an emulator already installed? Returns the original handlers or null. */
@@ -391,7 +417,8 @@ function emuPatch(rom, guest, app, stubTpl, opts = {}) {
   // Regions must be free (or already used by us)
   // MAIN_LZ (1.7.2 test13): the main TamaEmu packs its cold blocks as well (as in the menu). Before, a P's with a VDP set
   // kept only 3 spare pages for its own writes; installing the VDP writes about 35, the rest was lost and the game hung.
-  const pk = mainPick(guest, dev, app, opts.pack), lzMain = pk.lzOff !== undefined || (MAIN_LZ && tamaLzCan(app) && !pk.raw), { map, blob, blocks, pages } = pk;
+  const fr0 = farRom; farRom = rom; let pk0; try { pk0 = mainPick(guest, dev, app, opts.pack, opts.avoid); } finally { farRom = fr0; }
+  const pk = pk0, lzMain = pk.lzOff !== undefined || (MAIN_LZ && tamaLzCan(app) && !pk.raw), { map, blob, blocks, pages } = pk;
   const big = pk.big || GUEST_OFF + blob.length + SPARE_MIN > GUEST_END;
   const gOff = big ? BIG_OFF : GUEST_OFF, gEnd = big ? BIG_END : GUEST_END;
   if (big && assetEnd(out) > 0x830000) throw Object.assign(new Error('the character data reaches 0x' + assetEnd(out).toString(16) + ', the emulator needs 0x830000 onwards'), { needPack: !!pk.raw && MAIN_LZ && tamaLzCan(app) });
@@ -402,8 +429,10 @@ function emuPatch(rom, guest, app, stubTpl, opts = {}) {
   if (!isFF(out, SAVE_OFF, SAVE_END - SAVE_OFF) && !prev) throw new Error('area 0x0C0000 is in use');
   // Store the packed guest (an earlier one may sit in the other layout)
   if (prev && u32(out, APP_OFF + 0x140) === PMXC) { const o = u32(out, APP_OFF + 0x148); if (o === BIG_OFF) out.fill(0xFF, BIG_OFF, BIG_END); else if (o === GUEST_OFF) out.fill(0xFF, GUEST_OFF, GUEST_END); }
+  if (prev && u32(out, APP_OFF + 0x140) === PMXC) { const f = farOf(out, APP_OFF); if (f.farK) out.fill(0xFF, f.farOff, f.farEnd); }   // MAIN_FAR: the earlier far blocks
   out.fill(0xFF, gOff, gEnd);
   out.set(blob, gOff);
+  if (pk.far) out.set(pk.far.data, pk.far.at);
   if (pages.length) putPages(out, gOff, gEnd, blob.length, pages);
   // Program with settings
   if (app.length > APP_MAX) throw new Error('emulator program too big');
@@ -416,8 +445,10 @@ function emuPatch(rom, guest, app, stubTpl, opts = {}) {
   w32(a, ci + 4, v4 ? 4 : 3); w32(a, ci + 8, gOff); w32(a, ci + 12, blob.length); w32(a, ci + 16, SAVE_OFF); w32(a, ci + 20, DEVICES[dev].kind);
   a.set(map, ci + 24);
   w32(a, ci + 152, gEnd);
-  if (v4) w32(a, ci + 156, (opts.clock === false ? 0 : 2) | (opts.lang === 'en' ? 1 : 0) | (dev === 'pc' && idFirmware(guest) ? ID_STRAP : 0));   // bit 0 (1.6.6): English texts
+  if (v4) w32(a, ci + 156, (opts.clock === false ? 0 : 2) | (opts.lang === 'en' ? 1 : 0) | (dev === 'pc' && strapFirmware(guest) ? ID_STRAP : 0));   // bit 0 (1.6.6): English texts
   if (lzMain && v4) { w32(a, ci + 4, 5); w32(a, ci + 160, pk.lzOff !== undefined ? gOff + pk.lzOff : 0); }   // MAIN_LZ: version 5, table of the packed blocks
+  if (farFits(app)) { w32(a, ci + 164, 0); w32(a, ci + 168, 0); }
+  if (pk.far) { w32(a, ci + 4, 6); w32(a, ci + 164, pk.far.at); w32(a, ci + 168, pk.far.k); }   // MAIN_FAR
   out.fill(0x00, APP_OFF, APP_OFF + APP_MAX);
   out.set(a, APP_OFF);
   installStub(out, tab, prev, stubTpl);
@@ -443,8 +474,14 @@ function emuUpgrade(rom, app) {
   for (let i = 8; i < 152; i++) a[ci + i] = rom[APP_OFF + ci + i];
   w32(a, ci + 4, 4);
   if (ver >= 5) { if (!tamaLzCan(app)) return null; w32(a, ci + 4, 5); w32(a, ci + 160, u32(rom, APP_OFF + ci + 160)); }   // MAIN_LZ: the packed layout stays
+  if (ver >= 6) { if (!farFits(app)) return null; w32(a, ci + 4, 6); w32(a, ci + 164, u32(rom, APP_OFF + ci + 164)); w32(a, ci + 168, u32(rom, APP_OFF + ci + 168)); }   // MAIN_FAR
+  else if (farFits(app)) { w32(a, ci + 164, 0); w32(a, ci + 168, 0); }
   w32(a, ci + 152, ver >= 3 ? u32(rom, APP_OFF + ci + 152) : GUEST_END);
   w32(a, ci + 156, ver >= 4 ? u32(rom, APP_OFF + ci + 156) : 2);   // 1.5.1: the clock switch, on for older ROMs
+  if (HEXA_STRAP && u32(rom, APP_OFF + ci + 20) === 0) {   // test34: a Hexagontchi already in the ROM gets the debug pin right
+    const k0 = rom[APP_OFF + ci + 24], g0 = u32(rom, APP_OFF + ci + 8) + (k0 << 16);
+    if (k0 !== 0xFF && g0 + 4 <= rom.length && u32(rom, g0) === HEXA_VEC) w32(a, ci + 156, u32(a, ci + 156) | ID_STRAP);
+  }
   const go = u32(a, ci + 8);
   if (!(go === GUEST_OFF && u32(a, ci + 152) <= GUEST_END) && !(go === BIG_OFF && u32(a, ci + 152) <= BIG_END)) return null;
   let same = true;
@@ -511,6 +548,7 @@ function emuRemove(rom) {
   out.fill(0xFF, SAVE_OFF, SAVE_END);
   out.fill(0xFF, GUEST_OFF, GUEST_END);
   if (u32(rom, APP_OFF + 0x140) === PMXC && u32(rom, APP_OFF + 0x148) === BIG_OFF) out.fill(0xFF, BIG_OFF, BIG_END);
+  if (MAIN_FAR && u32(rom, APP_OFF + 0x140) === PMXC) { const f = farOf(rom, APP_OFF); if (f.farK) out.fill(0xFF, f.farOff, f.farEnd); }   // test31: the far blocks too
   // DOOM: program part in the flash window and WAD (only behind the character data)
   out.fill(0xFF, STUB_OFF + 0x1000, SAVE_OFF);
   const assetEnd = (0x111000 + 16 + u32(out, 0x111000 + 8) + 0xFFF) & ~0xFFF;
@@ -1710,7 +1748,7 @@ function t7XName(rom) { return t7Kind(rom) === 'friends' ? 'FRIENDS' : 'TAMA-GO'
 function appReserved(rom) {
   const r = [], m = u32(rom, APP_OFF + 0x140);
   if (m === T18_MAGIC) { const c = t18Cfg(rom); for (const b of c.map.concat(c.spare)) if (b !== 0xFFFF) r.push([b << 16, (b + 1) << 16]); if (c.flags & T18F_HOTWIN) r.push([0xFD0000, 0xFF0000]); }
-  if (m === PMXC && u32(rom, APP_OFF + 0x144) >= 3) { const g = u32(rom, APP_OFF + 0x148); r.push([g, Math.max(g, u32(rom, APP_OFF + 0x140 + 152))]); }
+  if (m === PMXC && u32(rom, APP_OFF + 0x144) >= 3) { const g = u32(rom, APP_OFF + 0x148); r.push([g, Math.max(g, u32(rom, APP_OFF + 0x140 + 152))]); const f = farOf(rom, APP_OFF); if (f.farK) r.push([f.farOff, f.farEnd]); }
   // 1.6.8: the save areas behind the program (empty until used)
   if (m === PMXC) r.push([SAVE_OFF, SAVE_END]);
   if (m === T7_MAGIC) r.push([SAVE_OFF, SAVE_OFF + 0x6000]);
@@ -1744,6 +1782,7 @@ const IDL_NAMES = { 0x024CA8FE: 'ID L JP', 0x024CA942: 'ID L JP', 0x024CAA72: 'I
 function tamaName(guest, dev) {
   if (dev === 'idl' && guest && guest.length >= 0x400004) { const n = IDL_NAMES[u32(guest, 0x400000)]; if (n) return n; }
   if (dev === 'pc' && idFirmware(guest)) return 'ID';   // 1.7.4 test2
+  if (dev === 'pc' && hexaFirmware(guest)) return 'HEXAGONTCHI';   // test34
   return TX_NAMES[dev] || 'TAMAEMU';
 }
 function extraName(x) { const k = extraKind(x); return k === 'doom' ? (x.title ? x.title : x.ep && x.ep !== 'all' ? 'DOOM E' + x.ep : x.d2 ? 'DOOM II' : x.name && /^[A-Z0-9 .'!-]{1,16}$/.test(x.name) ? x.name : 'DOOM') : k === 'tama' ? tamaName(x.guest, x.dev) : k === 't18' ? 'TAMA MEETS' : k === 'v1' ? v1Name(x.rom) : k === 'gb' ? gbTitle(x.rom) : k === 'sms' ? (x.title || 'MASTER SYSTEM') : k === 'pm' ? (x.title || 'POKEMON MINI') : k === 'ab' ? (x.title || 'ARDUBOY') : k === 'wolf' ? (wolfSod(x.pack) ? 'SPEAR OF DESTINY' : 'WOLFENSTEIN 3D') : t7XName(x.rom); }
@@ -1849,7 +1888,7 @@ function appsPlace0(rom, extras, app, opts = {}) {
     // 1.7.3 test7: opts.noClock (clean ROM, clock not set at the start): no program takes the Paradise's clock; x.sess false:
     // no session on leaving (flags bit 12, SESS_FLAG in the programs)
     const clk = !opts.noClock && (x.clock !== undefined ? x.clock !== false : opts.clock !== false), nfc = x.nfc !== undefined ? x.nfc !== false : opts.nfc !== false;
-    const flags = (opts.lang === 'en' ? 1 : 0) | (clk ? 2 : 0) | (nfc ? 0 : 4) | optBits(x.opt) | (x.sess === false ? NOSESS : 0) | (k === 'tama' && idFirmware(x.guest) ? ID_STRAP : 0);
+    const flags = (opts.lang === 'en' ? 1 : 0) | (clk ? 2 : 0) | (nfc ? 0 : 4) | optBits(x.opt) | (x.sess === false ? NOSESS : 0) | (k === 'tama' && strapFirmware(x.guest) ? ID_STRAP : 0);
     if (k !== 't7' && k !== 'v1' && k !== 'gb' && k !== 'sms' && k !== 'pm' && k !== 'ab' && k !== 'wolf' && !opts.launch) throw new Error(name + ': only in a start device');
     if (k === 't7') {
       if (!t7Detect(x.rom)) throw new Error('not a V7 ROM');
@@ -2249,7 +2288,7 @@ function extraCfg(rom, off) {
   if (m === PMXC && u32(rom, off + 0x144) >= 3) {
     const gOff = u32(rom, off + 0x148), gLen = u32(rom, off + 0x14C), saveOff = u32(rom, off + 0x150), kind = u32(rom, off + 0x154);
     const dev = Object.keys(DEVICES).find((d) => DEVICES[d].kind === kind);
-    return dev ? { kind: 'tama', dev, guestOff: gOff, guestSize: gLen, saveOff, map: rom.slice(off + 0x158, off + 0x1D8), spareEnd: u32(rom, off + 0x140 + 152), lzOff: u32(rom, off + 0x144) >= 5 ? u32(rom, off + 0x140 + 160) : 0 } : null;
+    return dev ? { kind: 'tama', dev, guestOff: gOff, guestSize: gLen, saveOff, map: rom.slice(off + 0x158, off + 0x1D8), spareEnd: u32(rom, off + 0x140 + 152), lzOff: u32(rom, off + 0x144) >= 5 ? u32(rom, off + 0x140 + 160) : 0, ...farOf(rom, off) } : null;
   }
   return null;
 }
@@ -2265,7 +2304,7 @@ function hiFree(rom, keep, menuOff) {
     const c = extraCfg(rom, off); if (!c) { if (off === APP_OFF && !isFF(rom, APP_OFF + 0x140, 4) && u32(rom, APP_OFF + 0x140) !== T18_MAGIC) return rom; continue; }   // unknown: leave everything
     mark(off, off + 0x10000);
     if (c.kind === 't18') { for (const b of c.map.concat(c.spare)) if (b !== 0xFFFF) used.add(b); mark(c.saveOff, c.saveOff + T18X_SAVE); if (c.flags & T18F_HOTWIN) mark(0xFD0000, 0xFF0000); }
-    else if (c.kind === 'tama') { mark(c.guestOff, c.spareEnd); mark(off, off + 0x10000 + TX_STATE); }
+    else if (c.kind === 'tama') { mark(c.guestOff, c.spareEnd); mark(off, off + 0x10000 + TX_STATE); if (c.farK) mark(c.farOff, c.farEnd); }
     else if (c.kind === 't7') { mark(c.romOff, c.romOff + c.romLen); mark(c.saveOff, c.saveOff + 0x10000); mark(off, off + 0x20000); const tc = t7Cfg(rom, off); if (tc) for (const f of tc.figs) mark(f.off, f.off + f.len); }
     else { mark(c.romOff, c.romOff + c.romLen); mark(c.saveOff, c.saveOff + 0x10000); mark(off, off + 0x20000); }
   }
@@ -2284,7 +2323,7 @@ function appsClear(rom, old) {
     else if (c.kind === 'ab') { out.fill(0xFF, c.romOff, c.romOff + 0x10000); out.fill(0xFF, x.off, x.off + 0x10000); }
     else if (c.kind === 'pm') { out.fill(0xFF, c.romOff, c.romOff + ((c.romLen + 0xFFFF) & ~0xFFFF)); out.fill(0xFF, x.off, x.off + 0x10000); out.fill(0xFF, c.saveOff, c.saveOff + PM_SAVE); }
     else if (c.kind === 'wolf') { out.fill(0xFF, c.romOff, c.saveOff + 0x10000); }
-    else if (c.kind === 'tama') { out.fill(0xFF, c.guestOff, c.spareEnd); out.fill(0xFF, x.off, x.off + 0x10000 + TX_STATE); }
+    else if (c.kind === 'tama') { out.fill(0xFF, c.guestOff, c.spareEnd); out.fill(0xFF, x.off, x.off + 0x10000 + TX_STATE); if (c.farK) out.fill(0xFF, c.farOff, c.farEnd); }
     else if (c.kind === 't18') {
       for (const b of c.map.concat(c.spare)) if (b !== 0xFFFF) out.fill(0xFF, b << 16, (b + 1) << 16);
       if (c.flags & T18F_HOTWIN) out.fill(0xFF, 0xFD0000, 0xFF0000);
@@ -2312,7 +2351,7 @@ function appsRead(rom, apps) {
     else if (c.kind === 'wolf') out.push({ kind: 'wolf', pack: rom.slice(c.romOff, c.romOff + c.romLen), name: e.name, off, saveOff: c.saveOff, keys: wolfKeysRead(rom, off + 0x140), save: rom.slice(c.saveOff, c.saveOff + 0x10000) });
     else if (c.kind === 'tama') {
       const g = new Uint8Array(DEVICES[c.dev].size).fill(0xFF);
-      for (let b = 0; b < (g.length >> 16); b++) { let k = c.map[b]; if (k === 0xFF) continue; if (k === 0xFE) k = b; g.set(rom.subarray(c.guestOff + (k << 16), c.guestOff + (k << 16) + 0x10000), b << 16); }
+      for (let b = 0; b < (g.length >> 16); b++) { let k = c.map[b]; if (k === 0xFF) continue; if (k === 0xFE) k = b; const a = tamaAddr(c, k); g.set(rom.subarray(a, a + 0x10000), b << 16); }
       if (c.lzOff && c.lzOff + 512 <= rom.length) lzUnpack((a, n) => rom.subarray(c.lzOff + a, c.lzOff + a + n), g);   // GUEST_LZ
       guestPagesIn(rom, c, g);
       const fl = u32(rom, off + 0x140 + 156);
@@ -2387,8 +2426,8 @@ const EMU_APP_B64 = '__EMU_APP_B64__', EMU_STUB_B64 = '__EMU_STUB_B64__';
 /* MAIN_LZ: packing of the main TamaEmu as emuPatch does it (for room and hints in the Studio) */
 /* 1.7.6 SAVE_PACK_ASK: does this firmware (with its save) fit as the main program only packed? */
 function mainNeedsPack(g, dev, app) { try { mainPick(g, dev, app || (embedded() || {}).app, false); return false; } catch (e) { return !!(e && e.needPack); } }
-function packMain(g, dev, app, pack) {
-  let pk; try { pk = mainPick(g, dev, app || (embedded() || {}).app, pack); } catch (e) { pk = packGuest(g, dev, { lz: true }); }
+function packMain(g, dev, app, pack, avoid) {
+  let pk; try { pk = mainPick(g, dev, app || (embedded() || {}).app, pack, avoid); } catch (e) { pk = packGuest(g, dev, { lz: true }); }
   return Object.assign({}, pk, { big: pk.big || GUEST_OFF + pk.blob.length + SPARE_MIN > GUEST_END });
 }
 /* 1.7.3 test19 MAIN_RAW, test20: the main TamaEmu goes in unpacked unless "pack" is chosen (as in the menu). Unpacked it
@@ -2401,14 +2440,107 @@ const MAIN_RAW = true, MAIN_FEW = true, MAIN_RAW_MIN = MAIN_FEW ? 40 : 6;
 function mainSpare(r) {
   const big = r.big || GUEST_OFF + r.blob.length + SPARE_MIN > GUEST_END, gEnd = big ? BIG_END : GUEST_END, gOff = big ? BIG_OFF : GUEST_OFF;
   const lo = (gOff + r.blob.length + 0x1FFF) & ~0x1FFF;
-  return Math.min(64, ((gEnd & ~0x1FFF) - (lo + 0x2000)) >> 13) - r.pages.length;
+  return Math.min(PG_CAP, ((gEnd & ~0x1FFF) - (lo + 0x2000)) >> 13) - r.pages.length;
 }
-function mainPick(g, dev, app, pack) {
+/* 1.7.7 SPARE_FIX: the main TamaEmu's spare pages in a ROM: { n, used } or null. ROMs from before MAIN_FEW (1.7.3) can
+ * have only a few (User P's with 79 blocks: 11, all taken: the firmware's further writes were lost, its TamaTomo book
+ * kept 2 entries). Upgrading the program kept that layout. */
+const SPARE_FIX = true;
+/* 1.7.7 SPARE_FEW: a save that grew too big for the unpacked main TamaEmu packs only as many cold blocks as needed
+ * (as MAIN_FEW), not the whole firmware: it stays almost as fast. */
+const SPARE_FEW = true;
+function mainSpareOf(rom) {
+  const c = extraCfg(rom, APP_OFF); if (!c || c.kind !== 'tama' || !c.spareEnd) return null;
+  const lo = (c.guestOff + c.guestSize + 0x1FFF) & ~0x1FFF, n0 = Math.min(PG_CAP, (((c.spareEnd & ~0x1FFF) - lo) >> 13) - 1);
+  if (n0 < 0 || lo + 0x200 > rom.length) return null;
+  if (u32(rom, lo) === 0xFFFFFFFF) return { n: n0, used: 0, blocks: [] };   // fresh: the device sets it up (PG_BIG: all the room)
+  if (u32(rom, lo) !== 0x50584D50) return null;
+  // PG_BIG: a table of 64 where the room holds more grows on the device (the program takes it over)
+  const t = PG_BIG ? pgTable(rom, lo, c.spareEnd & ~0x1FFF) : null, n = PG_BIG ? (t ? Math.max(t.n, n0) : n0) : n0;
+  let used = 0; const blocks = []; for (let i = 0; i < Math.max(n, 64); i++) { const v = rom[lo + pgEnt(i)] | (rom[lo + pgEnt(i) + 1] << 8); if (v !== 0xFFFF && i < (t ? t.n : n)) { used++; if (!blocks.includes(v >> 3)) blocks.push(v >> 3); } }
+  return { n, used, blocks };
+}
+const mainSpareFew = (rom) => { const s = SPARE_FIX && mainSpareOf(rom); return !!s && s.n < (PG_BIG ? PG_FIX : MAIN_RAW_MIN); };   // PG_BIG: below PG_FIX placed anew if that gives more
+/* 1.7.7 MAIN_FAR: a long save that no longer fits unpacked beside the Paradise firmware (with enough spare pages) keeps
+ * every block unpacked: the last blocks go behind the Paradise's save (0xF00000..0xFEFFFF, the Paradise never writes
+ * there), the program reads them from there (config version 6: far_off, far_k). Only where that room is free. */
+const MAIN_FAR = true, FAR_LO = 0xF00000, FAR_HI = 0xFF0000;
+let farRom = null;   // the ROM the Studio works on (for the hints); emuPatch uses its own
+function farOf(rom, off) {
+  if (u32(rom, off + 0x144) < 6) return {};
+  const fo = u32(rom, off + 0x140 + 164), fk = u32(rom, off + 0x140 + 168);
+  if (!fk || fk < 16 || fk >= 128 || fo < FAR_LO || fo >= FAR_HI) return {};
+  let n = 0; for (let b = 0; b < 128; b++) { const k = rom[off + 0x158 + b]; if (k !== 0xFF && k !== 0xFE && k >= fk) n = Math.max(n, k - fk + 1); }
+  return { farOff: fo, farK: fk, farEnd: fo + (n << 16) };
+}
+const tamaAddr = (c, k) => c.farK && k >= c.farK ? c.farOff + ((k - c.farK) << 16) : c.guestOff + (k << 16);
+function farFits(app) { if (!MAIN_FAR || !app) return false; let ci = -1; for (let i = 0; i + 4 <= app.length; i += 4) if (u32(app, i) === PMXC) { ci = i; break; } return ci >= 0 && u32(app, ci + 4) >= 6; }
+/* where the far blocks can go in rom (its own earlier far blocks count as free), or -1 */
+function farAt(rom, len) {
+  if (!rom || rom.length !== 0x1000000) return -1;
+  const own = u32(rom, APP_OFF + 0x140) === PMXC ? farOf(rom, APP_OFF) : {};
+  const res = (own.farK ? [] : appReserved(rom)).filter(([a, b]) => b > FAR_LO);
+  const free = (a, n) => { for (let o = a; o < a + n; o += 0x10000) if (!(own.farK && o >= own.farOff && o < own.farEnd) && (!isFF(rom, o, 0x10000) || res.some(([x, y]) => x < o + 0x10000 && y > o))) return false; return true; };
+  for (let a = FAR_LO; a + len <= FAR_HI; a += 0x10000) if (free(a, len)) return a;
+  return -1;
+}
+function farPick(g, dev, app, rom, avoid, normal) {
+  if (!farFits(app)) return null;
+  rom = rom || farRom; if (!rom) return null;
+  const big = !normal && !(assetEnd(rom) > 0x830000), gOff = big ? BIG_OFF : GUEST_OFF, gEnd = big ? BIG_END : GUEST_END;
+  const spare = (len) => Math.min(PG_CAP, ((gEnd & ~0x1FFF) - ((((gOff + len) + 0x1FFF) & ~0x1FFF) + 0x2000)) >> 13);
+  const farMax = (() => { let best = 0; for (let n = 1; n <= (FAR_HI - FAR_LO) >> 16; n++) if (farAt(rom, n << 16) >= 0) best = n; return best; })();
+  const one = (only) => {   // raw blocks first, the far ones last; with only: these cold blocks packed behind the first part
+    let r; try { r = packGuest(g, dev, only ? { lz: true, lzOnly: only, room: 0x1000000 } : { room: 0x1000000 }); } catch (e) { return null; }
+    if (r.pages.length) return null;
+    const nRaw = r.blocks, lzLen = only ? r.blob.length - r.lzOff : 0;
+    let n1 = nRaw; while (n1 > 16 && spare((n1 << 16) + lzLen) < MAIN_RAW_MIN) n1--;
+    if (PG_BIG && n1 > 16 && nRaw - n1 <= farMax) {   // PG_BIG: more far blocks for up to PG_WANT spare pages, as far as the room behind the save goes
+      let n2 = n1; while (n2 > 17 && nRaw - (n2 - 1) <= farMax && spare((n2 << 16) + lzLen) < PG_WANT) n2--;
+      n1 = n2;
+    }
+    if (n1 >= nRaw || n1 <= 16 || nRaw - n1 > farMax) return null;
+    const at = farAt(rom, (nRaw - n1) << 16); if (at < 0) return null;
+    const blob = new Uint8Array((n1 << 16) + lzLen); blob.set(r.blob.subarray(0, n1 << 16));
+    if (lzLen) blob.set(r.blob.subarray(r.lzOff), n1 << 16);
+    return Object.assign({ map: r.map, blob, blocks: n1, pages: [], raw: !only, big, far: { at, k: n1, data: r.blob.slice(n1 << 16, nRaw << 16) } },
+      only ? { lzOff: n1 << 16, lzBlocks: only.length, few: only.length } : {});
+  };
+  const plain = one(null); if (plain) return plain;
+  if (!SPARE_FEW || !LZ_WARM[dev]) return null;   // more than fits there: pack only as many cold blocks as needed
+  const G = new Uint8Array(DEVICES[dev].size).fill(0xFF); G.set(g.subarray(0, Math.min(g.length, G.length)));
+  const cand = []; for (let b = 0; b < (G.length >> 16); b++) if (!isFF(G, b << 16, 0x10000) && lzOk(dev, b) && !(avoid && avoid.includes(b))) cand.push({ b, z: lzPack(G, [b]).length });
+  cand.sort((x, y) => x.z - y.z || x.b - y.b);
+  const only = []; for (const c of cand) { only.push(c.b); const q = one(only.slice()); if (q) return q; }
+  return null;
+}
+/* SPARE_FEW: pack only as many cold blocks as needed (those that pack best first). Blocks the game wrote to (avoid: the
+ * blocks in the old spare table) stay unpacked, it writes them again. */
+function fewPick(g, dev, avoid) {
+  if (!MAIN_FEW || !LZ_WARM[dev]) return null;
+  const G = new Uint8Array(DEVICES[dev].size).fill(0xFF); G.set(g.subarray(0, Math.min(g.length, G.length)));
+  const cand = []; for (let b = 0; b < (G.length >> 16); b++) if (!isFF(G, b << 16, 0x10000) && lzOk(dev, b) && !(avoid && avoid.includes(b))) cand.push({ b, z: lzPack(G, [b]).length });
+  cand.sort((x, y) => x.z - y.z || x.b - y.b);
+  const only = [];
+  for (const c of cand) { only.push(c.b); let q; try { q = packGuest(g, dev, { lz: true, lzOnly: only.slice() }); } catch (e) { continue; } if (mainSpare(q) >= MAIN_RAW_MIN) return Object.assign(q, { few: only.length }); }
+  return null;
+}
+function mainPick(g, dev, app, pack, avoid) {
   const lz = MAIN_LZ && !!app && tamaLzCan(app);
   if (lz && pack) return packGuest(g, dev, { lz: true });
-  let r; try { r = packGuest(g, dev, {}); } catch (e) { if (BIG_LZ && lz && PACK_ASK) throw Object.assign(new Error('this firmware only fits packed'), { needPack: true }); if (BIG_LZ && lz) return packGuest(g, dev, { lz: true }); throw e; }   // BIG_LZ: only fits packed
+  let r; try { r = packGuest(g, dev, {}); } catch (e) { const fr = MAIN_FAR && lz && farPick(g, dev, app, null, avoid); if (fr) return fr; const f = SPARE_FEW && lz && fewPick(g, dev, avoid); if (f) return f; if (BIG_LZ && lz && PACK_ASK) throw Object.assign(new Error('this firmware only fits packed'), { needPack: true }); if (BIG_LZ && lz) return packGuest(g, dev, { lz: true }); throw e; }   // BIG_LZ: only fits packed
+  if (PG_BIG && lz && mainSpare(r) < PG_WANT) {
+    // PG_BIG: the layout with the most spare pages (up to PG_WANT the first that reaches it): as it is or with far blocks,
+    // in the usual place (0x940000: the room below stays for the menu's field saves)
+    const cands = [r];
+    const fr = MAIN_FAR && farPick(g, dev, app, null, avoid, !r.big); if (fr) cands.push(fr);
+    const best = cands.find((c) => mainSpare(c) >= PG_WANT) || cands.reduce((x, y) => mainSpare(y) > mainSpare(x) ? y : x);
+    if (mainSpare(best) >= MAIN_RAW_MIN) return best.far ? best : Object.assign(best, { raw: true });
+  }
   if (lz && mainSpare(r) < MAIN_RAW_MIN) {
-    if (MAIN_FEW && LZ_WARM[dev]) {
+    const fr = MAIN_FAR && farPick(g, dev, app, null, avoid); if (fr) return fr;
+    const f = SPARE_FEW && fewPick(g, dev, avoid); if (f) return f;
+    if (MAIN_FEW && LZ_WARM[dev] && !SPARE_FEW) {
       const G = new Uint8Array(DEVICES[dev].size).fill(0xFF); G.set(g.subarray(0, Math.min(g.length, G.length)));
       const cand = []; for (let b = 0; b < (G.length >> 16); b++) if (r.map[b] !== 0xFF && lzOk(dev, b)) cand.push({ b, z: lzPack(G, [b]).length });
       cand.sort((x, y) => x.z - y.z || x.b - y.b);
@@ -2424,6 +2556,6 @@ function embedded() {
   return { app: b64(EMU_APP_B64), stub: b64(EMU_STUB_B64) };
 }
 
-root.ParamixEmu = { MENU_ROOM, MENU_ROOM_LEN, PACK_OPT, PACK_ASK, PACK_FEW, DETECT_TAG, tamaNeedsLz, mainNeedsPack, lzCount, appsPacked, doomLinks, doomUnlink, DOOM_LINK, packMain, lzEnc, lzDec, lzPack, lzUnpack, tamaLzCan, GUEST_LZ, doomCfg, doomParts, gbTrim, gbUntrim, hiFree, t7Outdated, wolfSod, wolfSodEmbedded, smsEmbedded, smsDetect, smsGameGear, smsTitle, SMS_MAGIC, SMS_KEYS_DEFAULT, abEmbedded, abHex, abTitle, AB_MAGIC, AB_KEYS_DEFAULT, AB_SAVE, AB_MAX, pmEmbedded, pmDetect, pmTooBig, pmBiosDetect, pmTitle, PM_MAGIC, PM_KEYS_DEFAULT, PM_SAVE, PM_BIOS_AT, wolfEmbedded, wolfInfo, wolfPackOk, WOLF_MAGIC, WOLF_KEYS_DEFAULT, gbEmbedded, gbcEmbedded, gbIsColor, gbDetect, gbColorOnly, gbTitle, GB_MAGIC, GB_KEYS_DEFAULT, emuOptGet, emuOptSet, emuSessGet, emuSessSet, v1Embedded, v3Embedded, v3Detect, v1Detect, v1Name, v1Clock, v1Patch, v1FromRom, v1Upgrade, V1_MAGIC, installApp, dlcStores, dlcAreas, psStamp, psStampGet, psSessStamp, PS_STAMP, saveFlag, saveFlagGet, SAVE_FLAG, dlcRoute, dlcAdd, dlcFree, dlcSlots, dlcRecord, dlcPut, dlcName, emuDetect, sceneTable, packGuest, emuPatch, emuUpgrade, emuRemove, t7Embedded, t7Detect, t7Kind, appsPlace, appsRead, appsClear, appReserved, neonRom, extraKind, extraName, extraSize, extraCfg, t7XName, T7X_SAVE, APPX_MAX, t7FigDetect, t7FigData, t7FigName, t7Cfg, t7FromRom, t7Room, t7Patch, t7Upgrade, t7Wall, T7_MAGIC, t18Embedded, t18Detect, t18FromRom, t18Items, t18ItemAdd, t18ItemDel, t18ItemCount, t18RoomReset, t18Points, t18iScan, t18RomWriteGuest, T18_ADULTS, t18AdultFind, t18PicMake, t18PicsWrite, t18PicsRead, t18PicRgba, t18Addrs, t18Cfg, t18Free, t18Low, t18Patch, t18Upgrade, t18Wall, t18ClockGet, t18ClockSet, emuClockGet, emuClockSet, tamaName, emuNfcGet, emuNfcSet, T18_MAGIC, T18_XIP_OFF, T18_SAVE_LEN, OPT_LV, autoGet, autoGetOld, autoSet, STUB_OFF, installedOrigs, embedded, DEVICES, GUEST_OFF, BIG_OFF };
+root.ParamixEmu = { PG_BIG, PG_CAP, pgTable, mainSpareN: (r) => mainSpare(r), MAIN_FAR, farOf, tamaAddr, setFarRom: (r) => { farRom = r; }, SPARE_FEW, SPARE_FIX, mainSpareOf, mainSpareFew, MENU_ROOM, MENU_ROOM_LEN, PACK_OPT, PACK_ASK, PACK_FEW, DETECT_TAG, tamaNeedsLz, mainNeedsPack, lzCount, appsPacked, doomLinks, doomUnlink, DOOM_LINK, packMain, lzEnc, lzDec, lzPack, lzUnpack, tamaLzCan, GUEST_LZ, doomCfg, doomParts, gbTrim, gbUntrim, hiFree, t7Outdated, wolfSod, wolfSodEmbedded, smsEmbedded, smsDetect, smsGameGear, smsTitle, SMS_MAGIC, SMS_KEYS_DEFAULT, abEmbedded, abHex, abTitle, AB_MAGIC, AB_KEYS_DEFAULT, AB_SAVE, AB_MAX, pmEmbedded, pmDetect, pmTooBig, pmBiosDetect, pmTitle, PM_MAGIC, PM_KEYS_DEFAULT, PM_SAVE, PM_BIOS_AT, wolfEmbedded, wolfInfo, wolfPackOk, WOLF_MAGIC, WOLF_KEYS_DEFAULT, gbEmbedded, gbcEmbedded, gbIsColor, gbDetect, gbColorOnly, gbTitle, GB_MAGIC, GB_KEYS_DEFAULT, emuOptGet, emuOptSet, emuSessGet, emuSessSet, v1Embedded, v3Embedded, v3Detect, v1Detect, v1Name, v1Clock, v1Patch, v1FromRom, v1Upgrade, V1_MAGIC, installApp, dlcStores, dlcAreas, psStamp, psStampGet, psSessStamp, PS_STAMP, saveFlag, saveFlagGet, SAVE_FLAG, dlcRoute, dlcAdd, dlcFree, dlcSlots, dlcRecord, dlcPut, dlcName, emuDetect, sceneTable, packGuest, emuPatch, emuUpgrade, emuRemove, t7Embedded, t7Detect, t7Kind, appsPlace, appsRead, appsClear, appReserved, neonRom, extraKind, extraName, extraSize, extraCfg, t7XName, T7X_SAVE, APPX_MAX, t7FigDetect, t7FigData, t7FigName, t7Cfg, t7FromRom, t7Room, t7Patch, t7Upgrade, t7Wall, T7_MAGIC, t18Embedded, t18Detect, t18FromRom, t18Items, t18ItemAdd, t18ItemDel, t18ItemCount, t18RoomReset, t18Points, t18iScan, t18RomWriteGuest, T18_ADULTS, t18AdultFind, t18PicMake, t18PicsWrite, t18PicsRead, t18PicRgba, t18Addrs, t18Cfg, t18Free, t18Low, t18Patch, t18Upgrade, t18Wall, t18ClockGet, t18ClockSet, emuClockGet, emuClockSet, tamaName, emuNfcGet, emuNfcSet, T18_MAGIC, T18_XIP_OFF, T18_SAVE_LEN, OPT_LV, autoGet, autoGetOld, autoSet, STUB_OFF, installedOrigs, embedded, DEVICES, GUEST_OFF, BIG_OFF };
 if (typeof module !== 'undefined') module.exports = root.ParamixEmu;
 })(typeof window !== 'undefined' ? window : globalThis);

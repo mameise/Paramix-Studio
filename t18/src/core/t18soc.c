@@ -700,6 +700,14 @@ uint32_t tg18_tone_hz(tg18_t *t) {
     if (period < 2) return 0;
     return tmr_rate(t, TREG(AUD_TMR, 0)) / period;
 }
+#ifdef T18_TONE_EV
+/* 1.7.7 test37: the buzzer's frequency each time it may have changed (timer register, clock, power), with the master
+ * cycle count: the app puts it into its tone queue at the right ms. No state of its own (the app drops repeats). */
+void t18_tone_ev(uint64_t cyc, uint32_t hz);
+#define TONE_EV(t) t18_tone_ev((t)->cpu.cycles, tg18_tone_hz(t))
+#else
+#define TONE_EV(t) ((void)0)
+#endif
 
 
 /* ---------------- UART / IrDA (0xC0060000) ---------------- */
@@ -723,7 +731,13 @@ static void ur_feed(tg18_t *t) {
     /* test7: the infrared of a visit comes from the other Paradise over the link (as the Android T18Emu's WLAN or
        Bluetooth link: the bytes 1:1, the firmware does the rest), at line rate into the RX FIFO */
     uint8_t b;
+#ifdef T18_LINK_IRSEQ
+    /* 1.7.7 test22: the other side can be ahead (it sends at the new speed, this one is still slow, or its run is
+     * faster): bytes waiting beyond a piece are taken without the line pause, else the ring of the link overflows */
+    while (ur_rx_count(t) < 16 && (now >= t->ur_next_rx || tg18_link_ir_late()) && tg18_link_ir_in(&b)) {
+#else
     while (ur_rx_count(t) < 16 && now >= t->ur_next_rx && tg18_link_ir_in(&b)) {
+#endif
         if (R(0xC0060008) & 0x2000) { t->ur_rx[t->ur_rx_w & 63] = b; t->ur_rx_w++; }
         uint64_t base = t->ur_next_rx > now - ur_byte_cycles(t) ? t->ur_next_rx : now;
         t->ur_next_rx = base + ur_byte_cycles(t);
@@ -818,6 +832,7 @@ static void clk_update(tg18_t *t) {
     for (int i = 0; i < 6; i++) tmr_sched(t, i);
     events_recalc(t);
     if (t->trace) tlog(t, "SYSCLK %u Hz (mult %d)", hz, t->cpu.cyc_mult);
+    TONE_EV(t);
 }
 
 /* ---------------- MMIO ---------------- */
@@ -1200,6 +1215,7 @@ static void io_wr(void *ctx, uint32_t a, uint32_t v, int size) {
     if (t->trace) tlog(t, "W %08x = %08x pc=%08x", a, v, t->cpu.last_pc);
     if ((a & ~0x1Fu) == 0xC0020080u) { uint32_t nv = *p; *p = old; aud_catchup(t); *p = nv; }
     tmr_io_wr(t, a & ~3u, *p, old);
+    if ((a & ~0x1Fu) == 0xC0020080u) TONE_EV(t);
     switch (a & ~3u) {
     case 0xD0100030: case 0xD0100034: case 0xD0100038: intc_update(t); break;
     case 0xD00000A8: for (int i = 0; i < 4; i++) tmr_irq(t, i); break;
@@ -1376,11 +1392,13 @@ static void power_off(tg18_t *t) {
     t->lcd_on = 0;
     t->cpu.irq_line = t->cpu.fiq_line = 0;
     if (t->trace) tlog(t, "POWER OFF at %llu", (unsigned long long)t->cpu.cycles);
+    TONE_EV(t);
 }
 static void power_on(tg18_t *t) {
     if (t->power) return;
     if (t->trace) tlog(t, "POWER ON at %llu", (unsigned long long)t->cpu.cycles);
     soc_reset(t);
+    TONE_EV(t);
 }
 
 void tg18_reset(tg18_t *t) { t->power = 0; soc_reset(t); }
@@ -1426,6 +1444,9 @@ void tg18_set_buttons(tg18_t *t, int mask) {
 #ifdef T18_KEY_NOIDLE
     extern uint64_t t18_idle_hold;
     if (mask != t->buttons) t18_idle_hold = t->cpu.cycles + (uint64_t)t->cpu_hz * T18_KEY_NOIDLE / 1000u;   /* ms */
+#endif
+#if defined(T18_HLE_FILL) && defined(T18_HLE_KEYFAST)
+    { extern void t18_hle_key(arm7_t *, uint32_t); if (mask != t->buttons) t18_hle_key(&t->cpu, t->cpu_hz / 1000u); }
 #endif
     t->buttons = mask; }
 

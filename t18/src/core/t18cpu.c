@@ -941,6 +941,9 @@ static void idle_try(arm7_t *c, uint64_t target) {
     for (int n = 0; n < wmax && !c->attn && c->cycles < target && !w_bad; n++) {
 #ifdef T18_HLE_FILL
         if (c->r[15] == t18_hle_pc) break;              /* the fill: not idle, arm7_run does it natively */
+#ifdef T18_HLE_KEYFAST
+        if (T18_HLE_SIDE(c->r[15])) break;
+#endif
 #endif
 #ifdef T18_IDLE_RUN
         /* test14: one instruction through arm7_run (in the PRAM) instead of arm7_step (in the flash window:
@@ -1062,6 +1065,9 @@ int64_t arm7_run(arm7_t *c, uint64_t target) {
 #elif defined(T18_HLE_FILL)
         /* before the idle check: idle_try would step the routine's own code from here */
         if (c->r[15] == t18_hle_pc && (c->cpsr & ARM7_T) && t18_hle_fill(c, target)) continue;
+#ifdef T18_HLE_KEYFAST
+        if (T18_HLE_SIDE(c->r[15]) && (c->cpsr & ARM7_T) && t18_hle_fast2(c)) continue;
+#endif
 #endif
         if (idle_due(c, target)) { idle_try(c, target); continue; }
 #ifdef T18_JIT

@@ -36,28 +36,51 @@ static u8 *g_sec;            /* 4 KB buffer: first overlay slot (empty when savi
 #else
 #define GONE_W 0u
 #endif
+#ifdef PG_BIG
+/* 1.7.7 test31 PG_BIG: more spare pages (iD L: about 2 per item bought, 64 were full after some 20 items, then the game's
+ * writes were lost: items without text, doubled, all the same). Pages 64.. sit behind the LZ_GONE words, so a table of
+ * up to 64 pages stays as before (same check word, same place of the words). */
+#ifndef PG_CAP
+#define PG_CAP 200
+#endif
+static struct { u32 magic, n, chk, pad; u16 vp[PG_MAX]; u32 gone[GONE_W]; u16 vx[PG_CAP-PG_MAX]; u8 tail[PT_PAD]; } g_pt;
+#define PT_LEN (16u+2u*PG_MAX+4u*GONE_W+2u*(PG_CAP-PG_MAX))
+__attribute__((noinline)) static u16 *pv(u32 i){ return i<PG_MAX ? &g_pt.vp[i] : &g_pt.vx[i-PG_MAX]; }
+#define VP(i) (*pv(i))
+#else
+#define PG_CAP PG_MAX
 static struct { u32 magic, n, chk, pad; u16 vp[PG_MAX]; u32 gone[GONE_W]; u8 tail[PT_PAD]; } g_pt;
 #define PT_LEN (16u+2u*PG_MAX+4u*GONE_W)
+#define VP(i) (g_pt.vp[i])
+#endif
 static u32 g_pg_tab, g_pg_data, g_pg_n;
 u32 st_n_pages, st_n_free;
+#ifdef PG_BIG
+__attribute__((noinline)) static u32 pt_chk(void){ u32 x=g_pt.magic ^ (g_pt.n*0x9E3779B1u), m=g_pt.n<PG_MAX?PG_MAX:g_pt.n;   /* called only with n up to PG_CAP (checked before) */ for(u32 i=0;i<m;i++) x=(x<<5|x>>27) ^ VP(i); return x; }
+#else
 __attribute__((noinline)) static u32 pt_chk(void){ u32 x=g_pt.magic ^ (g_pt.n*0x9E3779B1u); for(u32 i=0;i<PG_MAX;i++) x=(x<<5|x>>27) ^ g_pt.vp[i]; return x; }
+#endif
 __attribute__((noinline)) static void pt_save(void){
   g_pt.magic=PG_MAGIC; g_pt.n=g_pg_n; g_pt.chk=pt_chk();
   /* The DMA reads 4 KB from the table: what follows it in RAM is ignored when reading back. */
   if(g_pg_n && !flash_same(g_pg_tab, &g_pt, PT_LEN)) flash_prog4k(g_pg_tab, &g_pt);
 }
-__attribute__((noinline)) static void pt_count(void){ u32 n=0; for(u32 i=0;i<g_pg_n;i++) if(g_pt.vp[i]!=0xFFFFu) n++; st_n_pages=n; st_n_free=g_pg_n-n; }
+__attribute__((noinline)) static void pt_count(void){ u32 n=0; for(u32 i=0;i<g_pg_n;i++) if(VP(i)!=0xFFFFu) n++; st_n_pages=n; st_n_free=g_pg_n-n; }
 static int blk_mapped(const StCfg *c, u32 blk){ return c->map[blk & 127u] != 0xFFu; }
 
 TC_INIT void st_pages(Emu *e, const StCfg *c)
 {
   u32 lo=(c->guest_off + c->guest_size + 0x1FFFu) & ~0x1FFFu, hi=c->spare_end & ~0x1FFFu;
   g_pg_n=0;
-  if(hi >= lo + 0x4000u){ g_pg_tab=lo; g_pg_data=lo+0x2000u; g_pg_n=(hi-g_pg_data)>>13; if(g_pg_n>PG_MAX) g_pg_n=PG_MAX; }
+  if(hi >= lo + 0x4000u){ g_pg_tab=lo; g_pg_data=lo+0x2000u; g_pg_n=(hi-g_pg_data)>>13; if(g_pg_n>PG_CAP) g_pg_n=PG_CAP; }
   flash_read(g_pg_tab, &g_pt, PT_LEN);
+#ifdef PG_BIG
+  /* a table from before (at most 64 pages) where the room holds more: its pages stay, the new ones are free */
+  if(g_pg_n>PG_MAX && g_pt.magic==PG_MAGIC && g_pt.n==PG_MAX && g_pt.chk==pt_chk()){ for(u32 i=PG_MAX;i<PG_CAP;i++) VP(i)=0xFFFFu; g_pt.n=g_pg_n; g_pt.chk=pt_chk(); }
+#endif
   int bad=!g_pg_n || g_pt.magic!=PG_MAGIC || g_pt.n!=g_pg_n || g_pt.chk!=pt_chk();
   if(bad)
-    for(u32 i=0;i<PG_MAX;i++) g_pt.vp[i]=0xFFFFu;
+    for(u32 i=0;i<PG_CAP;i++) VP(i)=0xFFFFu;
 #if GONE_W
   { u32 x=GONE_MAGIC; for(u32 i=0;i<4;i++) x^=g_pt.gone[i];
     if(bad || x!=g_pt.gone[4]){ for(u32 i=0;i<4;i++) g_pt.gone[i]=0; g_pt.gone[4]=GONE_MAGIC; }   /* no table, or an older one */
@@ -68,8 +91,8 @@ TC_INIT void st_pages(Emu *e, const StCfg *c)
   for(u32 i=0;i<1024;i++) e->pg_map[i]=0xFFu;
   u32 nb=e->dev.rom_size>>16; if(nb>128) nb=128;
   for(u32 b=0;b<nb;b++) if(!blk_mapped(c,b) && (b<<16)-e->par_base>=0x10000u) e->pg_blk[b>>5] |= 1u<<(b&31u);
-  for(u32 i=0;i<g_pg_n;i++){ u32 v=g_pt.vp[i];
-    if(v<1024u && ((e->pg_blk[v>>8]>>((v>>3)&31u))&1u) && e->pg_map[v]==0xFFu) e->pg_map[v]=(u8)i; else g_pt.vp[i]=0xFFFFu; }
+  for(u32 i=0;i<g_pg_n;i++){ u32 v=VP(i);
+    if(v<1024u && ((e->pg_blk[v>>8]>>((v>>3)&31u))&1u) && e->pg_map[v]==0xFFu) e->pg_map[v]=(u8)i; else VP(i)=0xFFFFu; }
   pt_count();
 }
 
@@ -79,6 +102,9 @@ __attribute__((noinline)) static u32 blk_addr(const StCfg *c, u32 off)
   u32 k=c->map[(off>>16)&127];
   if(k==0xFE) k=off>>16;
   if(k==0xFF) return 0;
+#ifdef MAIN_FAR
+  if(c->far_k && k>=c->far_k) return c->far_off + ((k-c->far_k)<<16) + (off & 0xFFFFu);
+#endif
   return c->guest_off + (k<<16) + (off & 0xFFFFu);
 }
 __attribute__((noinline)) static int all_ff(const u8 *p){ const u32 *w=(const u32*)p; for(u32 i=0;i<OVL_SIZE/4u;i++) if(w[i]!=0xFFFFFFFFu) return 0; return 1; }
@@ -97,14 +123,14 @@ static int wb_part(Emu *e, const StCfg *c, u32 base, const u8 *mem, int step)
     if(all_ff(mem)){                                   /* erased: release the page */
 #endif
       if(i==0xFFu) return 0;
-      g_pt.vp[i]=0xFFFFu; e->pg_map[v]=0xFFu; pt_save(); pt_count(); return 1;
+      VP(i)=0xFFFFu; e->pg_map[v]=0xFFu; pt_save(); pt_count(); return 1;
     }
     if(i==0xFFu){                                      /* new page */
-      for(i=0;i<g_pg_n && g_pt.vp[i]!=0xFFFFu;i++){}
+      for(i=0;i<g_pg_n && VP(i)!=0xFFFFu;i++){}
       if(i>=g_pg_n){ e->flash_lost_writes++; return 0; }
       a=g_pg_data + (i<<13);
       flash_update4k(a, mem); flash_update4k(a+0x1000u, mem+0x1000u);
-      g_pt.vp[i]=(u16)v; e->pg_map[v]=(u8)i; pt_save(); pt_count();
+      VP(i)=(u16)v; e->pg_map[v]=(u8)i; pt_save(); pt_count();
       return 3;
     }
     a=g_pg_data + (i<<13);
@@ -134,7 +160,7 @@ int st_big_erase(Emu *e, uint32_t base)
   { u32 b=(base>>16)&127u, m=1u<<(b&31u);
     if(tc_lz_tab && ((const u32*)tc_lz_tab)[b] && !(g_pt.gone[b>>5]&m)){ g_pt.gone[b>>5]|=m; g_pt.gone[4]^=m; ch=1; } }
 #endif
-  for(u32 v=v0; v<v0+8u; v++){ u32 i=e->pg_map[v]; if(i!=0xFFu){ g_pt.vp[i]=0xFFFFu; e->pg_map[v]=0xFFu; ch=1; } }
+  for(u32 v=v0; v<v0+8u; v++){ u32 i=e->pg_map[v]; if(i!=0xFFu){ VP(i)=0xFFFFu; e->pg_map[v]=0xFFu; ch=1; } }
   if(ch){ pt_save(); pt_count(); }
   return 1;
 }

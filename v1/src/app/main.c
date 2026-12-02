@@ -163,6 +163,11 @@ __attribute__((noinline)) static void tq_pump(void)
     s32 late = (s32)(now - (tq_r0 + (tq_t[i] - tq_g0)));
     if (late < 0) return;
     if (late > 200) { tq_g0 = tq_t[i]; tq_r0 = now; }
+#ifdef V1_TQ_KEEP
+    /* 1.7.7 test31: played late (the loop or a picture held it up): the rest moves along with it, so every tone keeps
+     * its length. Before, a short beep (Digimon: 31 ms) could be switched on and off in the same pass: no sound. */
+    else if (late > 0) tq_r0 += (u32)late;
+#endif
     u32 hz = tq_hz[i];
 #ifdef V1_PW
     if (hz) pw_full();
@@ -210,9 +215,30 @@ static int h_handler(void) { return 0; }
 static hal_t g_hal_v1 = { h_malloc, h_free, h_halt, h_log_on, h_log, h_sleep_until, h_ts, h_update, h_mat, h_icon, h_freq, h_play, h_handler };
 
 /* ---- settings on the device (wheel short), like T7Emu ---- */
+#if defined(AUTO_CARE) && defined(CARE_WIN)
+/* 1.7.7 CARE_WIN: autoc 0 off, 1 on, 2 on a schedule (days preset acd, hours afrom..ato, see carewin.h) */
+#include "../../../emu/src/emu/carewin.h"
+#ifdef V1_K1_PULL
+typedef struct { u8 magic[4]; u8 pal, grid, shadow, sound, dim, lang, icons, ghost, dimto, off, sync, r0, autoc, acd, afrom, ato, dbg; } V1Set;   /* dbg 1: debug pad on (an older block: 0xFF, off) */
+#else
+typedef struct { u8 magic[4]; u8 pal, grid, shadow, sound, dim, lang, icons, ghost, dimto, off, sync, r0, autoc, acd, afrom, ato; } V1Set;
+#endif
+#elif defined(AUTO_CARE)
+/* 1.7.7 AUTO_CARE: autoc 1 = on (an older block has 0xFF there: off) */
+typedef struct { u8 magic[4]; u8 pal, grid, shadow, sound, dim, lang, icons, ghost, dimto, off, sync, r0, autoc; } V1Set;
+#else
 typedef struct { u8 magic[4]; u8 pal, grid, shadow, sound, dim, lang, icons, ghost, dimto, off, sync, r0; } V1Set;
+#endif
 #ifdef BL_PWM
+#if defined(AUTO_CARE) && defined(CARE_WIN)
+#ifdef V1_K1_PULL
+static V1Set g_set = { {'V','1','S','2'}, 0, 1, 1, 1, 7, 0, 1, 4, 6, 3, 1, 0x80, 0, 0x04, 7, 17, 0 };
+#else
+static V1Set g_set = { {'V','1','S','2'}, 0, 1, 1, 1, 7, 0, 1, 4, 6, 3, 1, 0x80, 0, 0x04, 7, 17 };
+#endif
+#else
 static V1Set g_set = { {'V','1','S','2'}, 0, 1, 1, 1, 7, 0, 1, 4, 6, 3, 1, 0x80 };
+#endif
 #else
 static V1Set g_set = { {'V','1','S','2'}, 0, 1, 1, 1, 7, 0, 1, 4, 1, 3, 1, 0 };
 #endif   /* ghost: percent 0..20 */
@@ -333,18 +359,65 @@ enum {
   M_PAL, M_GRID, M_SHD, M_ICO, M_GHOST, M_SND, M_LIGHT, M_DIM, M_DIMTO, M_OFF, M_SYNC,
 #ifdef V1_CARE
   M_CARE,
+#ifdef AUTO_CARE
+  M_AUTO,
+#ifdef CARE_WIN
+  M_ADAYS, M_AFROM, M_ATO,
+#endif
+#endif
+#endif
+#ifdef V1_K1_PULL
+  M_DBG,
 #endif
   M_LANG, M_N };   /* shake: turn the wheel (1.6.8 test30) */
 static int g_items[M_N], g_nitems;
+#ifdef AUTO_CARE
+static int care_now(void);
+#endif
 #ifdef V1_CARE
 /* test31: "Full care" per toy (by the name the Studio writes), the RAM nibbles found on the PC and checked on the
  * toy's status pages: hunger and happy (Digimon: strength) raised to full */
+#ifdef V1_CARE_ALL
+/* 1.7.7 test9/test10 V1_CARE_ALL: poop (pp, the count) and illness (sk: when a bit of skt is set, the bits skc go,
+ * as the toy's medicine does; Umino's medicine also empties the 14 nibbles from cl), found on the PC with the toy's own
+ * toilet and medicine. ok: everything the toy has is known, only then AUTO CARE; FULL CARE does what is known.
+ * P1/P2: 0x4D, 0x48 (8 = sick); the cure also reloads the sickness counter 0x20D..0x20F from 0x238..0x23A as the
+ * game does after medicine (rl), else the Tama gets sick again at once and dies after three times (0x49). Genjintch, Yasashii: 0x07, 0x0C (medicine: 0). Umino: 0x167, 0x70.
+ * Angel, Morino: no poop, no illness in 12 h without care. Digimon: poop 0x07, illness not found. Tamaotch: open. */
+#ifdef V1_CALL_CARE
+/* cc: the toy's calls are ended by care_calls (P1 layout: 0x204/0x205, 0x208, 0x209) */
+typedef struct { char nm[11]; u8 hv, av; u16 hun, hap; u16 pp; u8 sk, skt, skc, cl, ok, rl, cc; } V1Care;
+#else
+typedef struct { char nm[11]; u8 hv, av; u16 hun, hap; u16 pp; u8 sk, skt, skc, cl, ok, rl; } V1Care;
+#endif
+#ifdef V1_CALL_CARE
+#define V1_CC , 1
+#else
+#define V1_CC
+#endif
+static const V1Care CARE[] = {
+  { "TAMA P1", 15, 15, 0x40, 0x41, 0x4D, 0x48, 8, 15, 0, 1, 1 V1_CC }, { "TAMA P1 EN", 15, 15, 0x40, 0x41, 0x4D, 0x48, 8, 15, 0, 1, 1 V1_CC },
+  { "TAMA P2", 15, 15, 0x40, 0x41, 0x4D, 0x48, 8, 15, 0, 1, 1 V1_CC },
+#ifdef V1_ANGEL_HAP
+  /* 1.7.7: Angel has the P1 layout: happy is 0x41 (0x43 stayed empty, an hourly call and a care mistake 0x42 each;
+   * on the PC 96 h: 0x41 full, 0 care mistakes) */
+  { "ANGEL", 15, 15, 0x40, 0x41, 0, 0, 0, 0, 0, 1, 0 V1_CC },
+#else
+  { "ANGEL", 15, 15, 0x40, 0x43, 0, 0, 0, 0, 0, 1 },
+#endif { "GENJIN", 4, 5, 0x3E, 0x3D, 0x07, 0x0C, 8, 15, 0, 1 },
+  { "UMINO", 4, 4, 0x7E, 0x7F, 0x167, 0x70, 15, 15, 0xA6, 1 }, { "YASASHII", 4, 4, 0x31, 0x32, 0x07, 0x0C, 8, 15, 0, 1 },
+  { "TAMAOTCH", 4, 4, 0x1E0, 0x1E1, 0, 0, 0, 0, 0, 0 }, { "MORINO", 15, 15, 0x40, 0x41, 0, 0, 0, 0, 0, 1 },
+  { "DIGIMON V1", 4, 4, 0x3E, 0x3D, 0x07, 0, 0, 0, 0, 0 }, { "DIGIMON V2", 4, 4, 0x3E, 0x3D, 0x07, 0, 0, 0, 0, 0 },
+  { "DIGIMON V3", 4, 4, 0x3E, 0x3D, 0x07, 0, 0, 0, 0, 0 },
+};
+#else
 typedef struct { char nm[11]; u8 hv, av; u16 hun, hap; } V1Care;
 static const V1Care CARE[] = {
   { "TAMA P1", 15, 15, 0x40, 0x41 }, { "TAMA P1 EN", 15, 15, 0x40, 0x41 }, { "TAMA P2", 15, 15, 0x40, 0x41 },
   { "ANGEL", 15, 15, 0x40, 0x43 }, { "GENJIN", 4, 5, 0x3E, 0x3D }, { "UMINO", 4, 4, 0x7E, 0x7F }, { "YASASHII", 4, 4, 0x31, 0x32 }, { "TAMAOTCH", 4, 4, 0x1E0, 0x1E1 }, { "MORINO", 15, 15, 0x40, 0x41 },
   { "DIGIMON V1", 4, 4, 0x3E, 0x3D }, { "DIGIMON V2", 4, 4, 0x3E, 0x3D }, { "DIGIMON V3", 4, 4, 0x3E, 0x3D },
 };
+#endif
 static const V1Care *care_find(void)
 {
   for (u32 i = 0; i < sizeof CARE / sizeof CARE[0]; i++) {
@@ -354,19 +427,76 @@ static const V1Care *care_find(void)
   return 0;
 }
 static u8 g_cared;
+#if defined(AUTO_CARE) && defined(V1_CARE_ALL) && defined(V1_CALL_CARE)
+/* 1.7.7 V1_CALL_CARE (P1, P1 EN, P2; RAM after rhubarbtart tama_notes, checked on the PC over 96 h): the call stays even
+ * with full hearts. 0x208 call for empty hearts, 0x209 call without a reason (wants discipline; ignored = discipline
+ * mistake 0x51), 0x204/0x205 the lights call while asleep (icon while 0x205 < 4, after 64 min a care mistake 0x42).
+ * All three are ended as the game does at the end of a call; discipline is not touched. */
+static u8 g_ccall;
+static void care_calls(void)
+{
+  if (cpu_v1_peek(0x208)) cpu_v1_poke(0x208, 0);
+  if (cpu_v1_peek(0x209)) cpu_v1_poke(0x209, 0);
+  if (cpu_v1_peek(0x205) < 4u) cpu_v1_poke(0x205, 15);
+}
+#endif
+#ifdef AUTO_CARE
+/* FULL CARE, and with AUTO CARE every 2 s: hunger and happy up to full */
+static void care_apply(void)
+{
+  const V1Care *c = care_find(); if (!c) return;
+  if (cpu_v1_peek(c->hun) < c->hv) cpu_v1_poke(c->hun, c->hv); if (cpu_v1_peek(c->hap) < c->av) cpu_v1_poke(c->hap, c->av);
+#ifdef V1_CARE_ALL
+  if (c->pp && cpu_v1_peek(c->pp)) cpu_v1_poke(c->pp, 0);
+  if (c->sk) { u32 v = cpu_v1_peek(c->sk); if (v & c->skt) { cpu_v1_poke(c->sk, (u4_t)(v & ~(u32)c->skc));
+      if (c->cl) for (u32 i = 0; i < 14u; i++) cpu_v1_poke(c->cl + i, 0);
+      if (c->rl) for (u32 i = 0; i < 3u; i++) cpu_v1_poke(0x20D + i, cpu_v1_peek(0x238 + i)); } }
+#endif
+}
+#endif
+#endif
+#ifdef V1_K1_PULL
+/* 1.7.7 test31: Mothra and Genjintch have a debug pad on K13 (setting DEBUG); the game's debug flag is RAM 0x08 bit 0 */
+static int dbg_toy(void)
+{
+  static const char *const N[2] = { "MOTHRA", "GENJIN" };
+  for (u32 i = 0; i < 2u; i++) { u32 k = 0; while (N[i][k] && N[i][k] == g_cfg.name[k]) k++; if (!N[i][k] && !g_cfg.name[k]) return 1; }
+  return 0;
+}
+static void dbg_apply(void)
+{
+  int on = dbg_toy() && g_set.dbg == 1u;
+  cpu_v1_k1(on ? 0x7u : 0xFu);
+  if (dbg_toy() && !on && (cpu_v1_peek(0x08) & 1u)) cpu_v1_poke(0x08, (u4_t)(cpu_v1_peek(0x08) & 0xEu));
+}
 #endif
 static void menu_items(void)
 {
   g_nitems = 0;
   for (int k = 0; k < M_N; k++) {
+#ifdef V1_K1_PULL
+    if (k == M_DBG && !dbg_toy()) continue;
+#endif
     if (k == M_GHOST && !g_set.icons) continue;
     if (k == M_DIMTO && g_set.dim >= T_N) continue;
 #ifndef BL_PWM
     if (k == M_LIGHT) continue;
 #endif
     if (k == M_SYNC && !(g_cfg.flags & 8u)) continue;   /* only where V1Emu knows the toy's clock */
+#if defined(V1_CARE_ALL) && defined(AUTO_CARE)
+    if (k == M_AUTO) { const V1Care *c = care_find(); if (!c || !c->ok) continue; }   /* all of the toy's care known */
+#endif
 #ifdef V1_CARE
     if (k == M_CARE && !care_find()) continue;
+#ifdef AUTO_CARE
+    if (k == M_AUTO && !care_find()) continue;
+#ifdef CARE_WIN
+    if ((k == M_ADAYS || k == M_AFROM || k == M_ATO) && (g_set.autoc != 2u || !care_find())) continue;
+#if defined(V1_CARE_ALL)
+    if (k == M_ADAYS || k == M_AFROM || k == M_ATO) { const V1Care *c = care_find(); if (!c || !c->ok) continue; }
+#endif
+#endif
+#endif
 #endif
     g_items[g_nitems++] = k;
   }
@@ -407,6 +537,19 @@ static void menu_line(int it, const char **a, char *b)
     case M_SYNC: *a = e ? "CLOCK" : "UHR"; v = g_set.sync ? "AUTO" : (e ? "GAME" : "SPIEL"); break;
 #ifdef V1_CARE
     case M_CARE: *a = e ? "FULL CARE" : "PFLEGE VOLL"; if (g_cared) v = "OK"; break;
+#ifdef AUTO_CARE
+#ifdef CARE_WIN
+    case M_AUTO: *a = e ? "AUTO CARE" : "AUTOPFLEGE"; v = g_set.autoc == 1u ? on : g_set.autoc == 2u ? (e ? "SCHEDULE" : "ZEITPLAN") : off; break;
+    case M_ADAYS: *a = e ? " DAYS" : " TAGE"; cw_dname(b, g_set.acd, e); break;
+    case M_AFROM: *a = e ? " FROM" : " VON"; cw_hh(b, cw_from(g_set.afrom)); break;
+    case M_ATO: *a = e ? " UNTIL" : " BIS"; cw_hh(b, cw_to(g_set.ato)); break;
+#else
+    case M_AUTO: *a = e ? "AUTO CARE" : "AUTOPFLEGE"; v = g_set.autoc == 1u ? on : off; break;
+#endif
+#endif
+#endif
+#ifdef V1_K1_PULL
+    case M_DBG: *a = "DEBUG"; v = g_set.dbg == 1u ? on : off; break;
 #endif
     default: *a = e ? "LANGUAGE" : "SPRACHE"; v = e ? "ENGLISH" : "DEUTSCH"; break;
   }
@@ -476,8 +619,27 @@ static void menu_key(u32 k, u32 now)
 #endif
       case M_OFF: do g_set.off = (u8)((g_set.off + 1u) % (T_N + 1u)); while (g_set.off < T_N && g_set.dim < T_N && g_set.off <= g_set.dim); break;
       case M_SYNC: g_set.sync ^= 1u; break;
+#ifdef V1_K1_PULL
+      case M_DBG: g_set.dbg = g_set.dbg == 1u ? 0u : 1u; dbg_apply(); break;
+#endif
 #ifdef V1_CARE
+#ifdef AUTO_CARE
+#if defined(AUTO_CARE) && defined(V1_CARE_ALL) && defined(V1_CALL_CARE)
+      case M_CARE: if (care_find()) { care_apply(); if (care_find()->cc) care_calls(); g_cared = 1; } menu_draw(); return;
+#else
+      case M_CARE: if (care_find()) { care_apply(); g_cared = 1; } menu_draw(); return;
+#endif
+#ifdef CARE_WIN
+      case M_AUTO: g_set.autoc = g_set.autoc == 1u ? 2u : g_set.autoc == 2u ? 0u : 1u; if (care_now()) care_apply(); break;
+      case M_ADAYS: g_set.acd = cw_days_next(g_set.acd); break;
+      case M_AFROM: g_set.afrom = cw_from_next(g_set.afrom); break;
+      case M_ATO: g_set.ato = cw_to_next(g_set.ato); break;
+#else
+      case M_AUTO: g_set.autoc = g_set.autoc == 1u ? 0u : 1u; if (g_set.autoc == 1u) care_apply(); break;
+#endif
+#else
       case M_CARE: { const V1Care *c = care_find(); if (c) { if (cpu_v1_peek(c->hun) < c->hv) cpu_v1_poke(c->hun, c->hv); if (cpu_v1_peek(c->hap) < c->av) cpu_v1_poke(c->hap, c->av); g_cared = 1; } } menu_draw(); return;
+#endif
 #endif
       default: g_set.lang = (u8)(en() ? 1u : 2u); break;
     }
@@ -549,6 +711,14 @@ static void leave(int save)
  * the clock first has to be set in the game (Angel: or it never comes down); V1Emu does that with the
  * toy's own keys (B, B, A, C) and then writes the time. */
 static u32 g_para_time, g_para_cnt;
+#ifdef AUTO_CARE
+/* CARE_WIN: AUTO CARE active now (switched on, and on a schedule inside the window) */
+#ifdef CARE_WIN
+static int care_now(void) { return cw_active(g_set.autoc, g_para_time ? g_para_time + (REG(0x45000304u) - g_para_cnt) : 0u, g_set.acd, g_set.afrom, g_set.ato); }
+#else
+static int care_now(void) { return g_set.autoc == 1u; }
+#endif
+#endif
 static int clock_on(void) { return (g_cfg.flags & 10u) == 10u && g_set.sync && g_para_time; }
 /* where the toy keeps its clock: the Tamagotchis at 0x10 (hours binary 0..23), Digimon V1/V2 at 0x1A (1.6.8 test36:
  * hours 0..11 at 0x1E, 0x1F = PM; 0x46 was a second counter of the game, not the clock). Both stand until the
@@ -732,6 +902,16 @@ void Reset_Handler(void)
         hw_tone(0); set_store(); save_session(); BAT_PIC_SHOW(); hw_backlight(0);
         for (;;) { hw_wdt_feed(); __asm__ volatile("wfi"); } } } }
 #endif
+#if defined(V1_CARE) && defined(AUTO_CARE)
+#ifdef V1_CARE_ALL
+    { static u32 at; if (care_now() && !g_menu && now - at >= 2000u) { at = now; { const V1Care *c = care_find(); if (c && c->ok) care_apply(); } } }   /* AUTO_CARE */
+#ifdef V1_CALL_CARE
+    { static u32 ct; if (now - ct >= 250u) { ct = now; const V1Care *c = care_find(); g_ccall = (u8)(c && c->ok && c->cc && care_now() && !g_menu); if (g_ccall) care_calls(); } }
+#endif
+#else
+    { static u32 at; if (care_now() && !g_menu && now - at >= 2000u) { at = now; care_apply(); } }   /* AUTO_CARE */
+#endif
+#endif
     u32 b = hw_buttons();
     if (lock) { if (b) b = 0; else lock = 0; }         /* wait until the keys of the start are released */
 #ifdef V1_PW
@@ -823,6 +1003,9 @@ void Reset_Handler(void)
       if (g_auto_k < NSET) { g_auto_b = SETKEYS[g_auto_k++]; g_auto_until = now + (DIGI ? 600u : 150u); g_auto_at = now - t_start + (DIGI ? 1200u : 400u); }
       else { clock_write(); g_auto_k = -1; clk_chk = now - t_start + 2500u; clk_s0 = 0xFFu; }
     }
+#ifdef V1_K1_PULL
+    dbg_apply();   /* 1.7.7 test31: K10..K13 high (a session from before had them low), DEBUG setting */
+#endif
     /* does the toy's clock run? (a clock never set in the game stands still) If not: set it with the toy's keys, twice at most */
     if (clk_chk) {
       if (clk_s0 == 0xFFu && now - t_start >= clk_chk - 2000u) clk_s0 = clock_sec();
@@ -874,6 +1057,9 @@ void Reset_Handler(void)
       while ((s32)(target - g_vt) > 0) { u32 v0 = g_vt; tamalib_step(); if (g_vt == v0) g_vt += 31u; }
 #endif
       emu_ms++;
+#ifdef V1_TQ_KEEP
+      tq_pump();   /* 1.7.7 test31: tones on time to the ms, not only after up to 20 ms of run */
+#endif
 #ifdef CLK_ECO
       ECO_CHECK(g_ms, g_ms - emu_ms, CORE_HZ);
 #endif
@@ -881,7 +1067,11 @@ void Reset_Handler(void)
       plink_poll(g_ms, 0, lk_got);
 #endif
 #ifdef V1_CALL_WAKE
+#ifdef V1_CALL_CARE
+      if (g_tone_now && !bl && !g_ccall) call_wake = 1;   /* AUTO CARE ends the call itself: no wake-up */
+#else
       if (g_tone_now && !bl) call_wake = 1;   /* test24: the toy calls while dark: the screen comes on (as the other emulators) */
+#endif
 #endif
 #ifdef V1_PW
       if (g_tone_now && !bl && !pw_hold && (s32)(now - emu_ms) > 1) { pw_hold = now - emu_ms; pw_full(); break; }

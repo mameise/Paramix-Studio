@@ -28,7 +28,15 @@ const E = require('../src/emu.js'), F = require('../src/feld.js');
   const dl = await dlp; const r1 = out + '/' + dl.suggestedFilename(); await dl.saveAs(r1);
   const img = new Uint8Array(fs.readFileSync(r1));
   const same = (a, z) => Buffer.from(img.subarray(a, z)).equals(Buffer.from(raw.subarray(a, z)));
-  ok(same(0, 0xA7880) && same(0xA78A0, 0xB8000), 'game code unchanged apart from the menu hook');
+  // 1.7.7 LOOK_ED: besides the hook only the 6 bytes of the Tama's picture rebuild (call of the look patch)
+  const site = require('../src/feld.js').lookSite(raw), sa = site ? site.at : 0xA7880;
+  // 1.7.7 NEON_TRAVEL: and the 6 bytes of the planet travel check at 0x29CD0
+  const nt = 0x29CD0, ntOk = (img[nt + 1] >> 3) === 0x1E && img[nt + 4] === 0x00 && img[nt + 5] === 0xBF;
+  // 1.7.7 TOY_ONE: and the 4 bytes of the toy placement check at 0x55692 (a bl); CARE_AUTO: the 4 bytes of the care tick
+  const ty = 0x55692, tyOk = (img[ty + 1] >> 3) === 0x1E && (img[ty + 3] >> 3) >= 0x1A, ct = 0x2533C;
+  const allowed = [[ct, 4], [nt, 6], [sa, 6], [ty, 4]], odd = [];
+  for (let i = 0; i < 0xB8000; i++) if (img[i] !== raw[i] && !(i >= 0xA7880 && i < 0xA78A0) && !allowed.some(([a, n]) => i >= a && i < a + n)) odd.push(i.toString(16));
+  ok(!!site && ntOk && tyOk && !odd.length, 'game code unchanged apart from the menu hook, the look patch, AUTO CARE, planet travel and the toy check' + (odd.length ? ' (' + odd.slice(0, 8).join(' ') + ')' : ''));
   ok(Buffer.from(img.subarray(0xD85000, 0xF00000)).equals(Buffer.from(raw.subarray(0xD85000, 0xF00000))), 'ID page and save unchanged');
   const ff = F.feldFind(img, fe.stub); ok(ff && (ff.flags & 128), 'menu with the settings ring');
   const fa = F.feldApps(img, fe.stub); console.log('menu:', fa.apps.map((a) => a.name + '@' + a.src.toString(16)).join(', '));

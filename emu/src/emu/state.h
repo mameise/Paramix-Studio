@@ -2,7 +2,10 @@
 #define STATE_H
 #include "io.h"
 #include "../core/tc.h"
-#ifdef SESS_FLAG
+#if defined(SESS_FLAG) && defined(MAIN_FAR)
+/* 1.7.7 MAIN_FAR: blocks k >= far_k lie at far_off (behind the Paradise's save), the rest from guest_off */
+typedef struct { u32 guest_off, guest_size, save_off, device; const volatile u8 *map; u32 spare_end, nosess, far_off, far_k; } StCfg;
+#elif defined(SESS_FLAG)
 typedef struct { u32 guest_off, guest_size, save_off, device; const volatile u8 *map; u32 spare_end, nosess; } StCfg;   /* 1.7.3 test7: nosess = flags bit 12 */
 #else
 typedef struct { u32 guest_off, guest_size, save_off, device; const volatile u8 *map; u32 spare_end; } StCfg;

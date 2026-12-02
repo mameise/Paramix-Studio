@@ -15,6 +15,10 @@
  * the ROM the user opens.
  *
  * Author: mameise
+ *
+ * 1.7.7 SIX_PL: extended by ZW Cai in ParaLab (GPLv3): adults move to all six fields, outdoor toys and Clean Poop
+ * in all six, all ten lab games in the lab menu, Catching Poop backgrounds of Land and Jade, the Land/Water/Sky
+ * recipes in the shop, the native Tama File browses all six regions (book.s). Taken over with thanks.
  */
 (function (root) {
 'use strict';
@@ -22,6 +26,9 @@ const C = root.ParamixCore || (typeof require !== 'undefined' ? require('./core.
 
 const SIX_OFF = 0x10F000, SIX_XIP = 0x100FE000, SIX_MAGIC = 0x31584953;
 const FLAG_OFF = 0xF04;                    // set byte in the settings block
+/* 1.7.7 SIX_PL3: six-field fixes from ParaLab 0.2.189/0.2.190 (toys, Shirotamas, leaf hooks of the egg hunt
+ * pictures, Matching Meals actors). false = as test29 (parts already in a ROM still come out on strip). */
+const SIX_PL3 = true;
 const XIP = (off) => 0x10000000 + off - 0x11000;
 const SIX_VERSION = 7;
 /* DNA per field (1.7.2, switch): the DNA history and the per slot values of the firmware follow the six
@@ -30,6 +37,7 @@ const SIX_VERSION = 7;
 /* 1.7.4 SIX_FOOD (switch): food per field. Land, Water, Sky food counted for the young stage (the
  * firmware took the Land, Water, Sky characters for its own fields). Part of the DNA part. */
 const SIX_FOOD = true;
+const SIX_JADE_DNA = true;   // 1.7.7: DNA per field and the adult field menu fix also for Jade Forest (ParaLab 0.2.64)
 const SIX_DNA = true, P_DNA = 0xC00, P_DNA_FN = 0xC40, DNA_CHILD = 7, DNA_FSET = 9, DNA_END = 0x1000;
 // page layout (six/src/six.s)
 const P_FM = 0x800, P_FM_FN = 0x830, P_PMAP = 0x1B0, P_BG = 0x1C0, P_CHILD = 0x1CC, P_FN = 0x1E0, T_BG = 0x200, T_CHILD = 0x340, T_CHILD_O = 0x348, T_SITES = 0x380, T_MORE = 0x500;
@@ -100,6 +108,14 @@ const KINDS = {
     fm: { obj: 0x180140B8, field: 0x18000BA0 + 0x1B7, level: 0x18000BA0 + 0x78, build: [0x2262C, 0x10014954],
       prev: [0x1007564C, 0x3C2E0, 0x3C5C2], cmp: [0x3C470, 0x3C53E, 0x3C5EA, 0x3C69A], set: 0x3C498, read: '90f94a00',
       imm: [[0x22634, 0x4E, 0x48], [0x3C29E, 0x4D, 0x4F], [0x3C3F8, 0x4D, 0x4F]], off: [0x4A, 0x48, 0x4F, 0x64], ent: [0, 1, 2, 0x81] },
+    // 1.7.7 SIX_JADE_DNA (from ParaLab 0.2.64 by ZW Cai): DNA per field, only the Water slot is shared with Sky
+    // (history: slot + 3 for Sky). No regions swapped. Food per field comes with it (food below).
+    dna: SIX_JADE_DNA ? { base: 0x18000BA0, cnt: 0x125, field: 0x1B7, stash: 0xF0C, mark: 0xF0B, bits: 0, mask: 0, slots: 2,
+      regions: [], icons: [862, 863, 877, 862, 1365, 877],
+      sites: [[0x10072648, '80b590b0', 'bw', 0], [0x100726CC, '80b590b0', 'bw', 1], [0x10009604, '81b08df8', 'bw', 2],
+        [0x10036EA2, '0328', 'hex', '0628'], [0x100729CC, 'fff73cfe', 'bl', 3], [0x100729D4, '0228', 'hex', '0528'],
+        [0x100120A6, '90f8b701', 'bl', 4], [0x10066142, '90f8b701', 'bl', 4], [0x10012160, '91f8b701', 'bl', 5],
+        [0x1005ECBC, '1ef0b2fe81790ca830f81100', 'bl', 8]] } : undefined,
     // food per field without the DNA part (option bit 64): settings block, field byte, switched slots, history,
     // first food kind per field (Land, Water, Forest, -, Sky in the Water slot, -), check and young stage branch
     food: { ram: 0x18000BA0, field: 0x1B7, slots: 2, hist: 0x132, kinds: [0, 3, 9, 0, 6, 0], sites: [[0x1000E7F6, '0cf035f9', 'bl', 10], [0x10072750, '80b590b0', 'bw', 11]] } },
@@ -124,12 +140,32 @@ const COOK_ROWS = [[5021, 5004, 5022, 5005, 5023, 5006, 5024, 5008], [5025, 5009
 const COOK_SITES = { gen3: [0x30A72, 0x4B930, 0x4B9A0, 0x4BAB4, 0x4BB7A, 0x6F202].map((o) => [o, 0, 0x10091FBC, 'cook']),
   jade: [0x2C426, 0x45B94, 0x45C04, 0x45D18, 0x45DDE, 0x635CA].map((o) => [o, 0, 0x1007EB5C, 'cook']) };
 const T_COOK = 0x740;   // 24 halfwords up to the egg hunt table
+/* 1.7.7 SIX_HUNTBG: the egg hunt pictures (4 layers, 2 variants per field) follow the set byte too. They stayed on
+ * the slot's own row, so Water in the Glacier slot showed the Glacier hunt. Land, Water and Sky from the Land ROM
+ * (the same 24 animations in all three), Jade Forest: its own Sky row in the Water slot. Option bit 0x800. */
+const SIX_HUNTBG = true;
+const LAND_HUNTBG = 0x1007A358, LAND_HUNTBG_AT = 0x11000 + 0x15756;
+const JADE_SKY_HUNTBG = [1557, 1563, 1569, 1573, 1558, 1564, 1570, 1573];
+// SIX_PL3 (as ParaLab 0.2.190): both sites lie in leaf routines (no push of LR, they end with bx lr). A plain call
+// there overwrote LR and the routine returned into itself: the hook keeps LR in r12 (TAB leaves r12 alone).
+const HUNTBG_SITES = { gen3: [[0x1815C, 0, 0x10093920, 'huntBg', true]], jade: [[0x15C98, 0, 0x10080374, 'huntBg', true]] };
+/** Land, Water and Sky hunt animations imported into this archive (imp: importer from the Land ROM) */
+function landHuntBg(land, imp) {
+  if (movPair(land, LAND_HUNTBG_AT) !== LAND_HUNTBG) return null;
+  const o = LAND_HUNTBG - 0x10000000 + 0x11000, v = [];
+  for (let i = 0; i < 24; i++) v.push(imp.anim(u16(land, o + 2 * i)));
+  return v;
+}
+const SHOP_MEALS = 0x400;
+const SHOP_ITEM_SIZE = 46, SHOP_FLAGS_OFF = 44, SHOP_FOR_SALE = 2;
 /* the add-on tables of six fields: name, sites, place in the helper page, option bit, table for this ROM */
 const EXTRAS = [
   { name: 'hunt', on: () => SIX_HUNT, sites: HUNT_SITES, at: 0x770, bit: 16,
     tab: (rom, kind) => kind === 'jade' ? rows(rom, HUNT_SITES.jade[0][2], 24, 3, { 1: huntRow(rom, 2, 6) }) : [0, 1, 2].flatMap((r) => huntRow(rom, r)) },
   { name: 'cook', on: () => SIX_COOK, sites: COOK_SITES, at: T_COOK, bit: 32,
     tab: (rom, kind) => kind === 'jade' ? rows(rom, COOK_SITES.jade[0][2], 8, 3, { 1: COOK_ROWS[2] }) : [].concat(...COOK_ROWS) },
+  { name: 'huntBg', on: () => SIX_HUNTBG, sites: HUNTBG_SITES, at: 0x710, bit: 0x800,
+    tab: (rom, kind, ctx) => kind === 'jade' ? rows(rom, HUNTBG_SITES.jade[0][2], 8, 3, { 1: JADE_SKY_HUNTBG }) : (ctx && ctx.huntBg) || null },
 ];
 /** SIX_HUNT, SIX_COOK for a ROM that has six fields already (no Land ROM needed): table, site entries, jumps */
 function sixHunt(rom) {
@@ -137,20 +173,63 @@ function sixHunt(rom) {
   for (const X of EXTRAS) out = extraAdd(out, X);
   return out;
 }
-function extraAdd(rom, X) {
+function extraAdd(rom, X, ctx) {
   const info = sixInfo(rom);
   if (!X.on() || !info || info.version < 7 || (u32(rom, SIX_OFF + 32) & X.bit) || !extraCan(rom, info.kind, X)) return rom;
-  const K = KINDS[info.kind], f = (o) => 0x11000 + o, out = new Uint8Array(rom), P = SIX_OFF, S = X.sites[info.kind], tab = X.tab(rom, info.kind);
+  const K = KINDS[info.kind], f = (o) => 0x11000 + o, out = new Uint8Array(rom), P = SIX_OFF, S = X.sites[info.kind], tab = X.tab(rom, info.kind, ctx);
+  if (!tab) return rom;
   for (let i = P + X.at; i < P + X.at + 2 * tab.length; i++) if (out[i] !== 0xFF && out[i] !== 0) return rom;   // free (the program leaves its tables empty)
   let n = 0; while (u32(out, P + T_SITES + 12 * n) !== 0) { n++; if (12 * (n + S.length + 1) > T_MORE - T_SITES) return rom; }
   tab.forEach((x, i) => w16(out, P + X.at + 2 * i, x));
   const fn = (k) => u32(out, P + P_FN + 4 * k) & ~1;
-  S.forEach(([o, r, t], i) => {
-    const e = P + T_SITES + 12 * (n + i); w32(out, e, (XIP(f(o)) + 4) | 1); w32(out, e + 4, t); w32(out, e + 8, SIX_XIP + X.at);
-    const b = new Uint8Array(8); b.set(branch(XIP(f(o)), fn(FN_TAB[r]), true)); w16(b, 4, 0xBF00); w16(b, 6, 0xBF00); out.set(b, f(o));
+  S.forEach(([o, r, t, , leaf], i) => {
+    leaf = leaf && SIX_PL3;
+    const call = XIP(f(o)) + (leaf ? 2 : 0), e = P + T_SITES + 12 * (n + i);
+    w32(out, e, (call + 4) | 1); w32(out, e + 4, t); w32(out, e + 8, SIX_XIP + X.at);
+    out.set(leafHook(call, fn(FN_TAB[r]), leaf), f(o));
   });
   w32(out, P + T_SITES + 12 * (n + S.length), 0);
   w32(out, P + 32, u32(out, P + 32) | X.bit);
+  return out;
+}
+/** SIX_HUNTBG for a Tropical/Glacier ROM with six fields already: needs the Land ROM once (its hunt animations) */
+function sixHuntBgNeeded(rom) {
+  const info = sixInfo(rom), X = EXTRAS.find((x) => x.name === 'huntBg');
+  return !!X && X.on() && !!info && info.kind === 'gen3' && info.version === SIX_VERSION && !(u32(rom, SIX_OFF + 32) & X.bit) && extraCan(rom, 'gen3', X);
+}
+function sixHuntBgLand(rom, land) {
+  if (!sixHuntBgNeeded(rom) || !sixSource(land)) return rom;
+  const X = EXTRAS.find((x) => x.name === 'huntBg');
+  const dst = C.openRom(rom), src = C.openRom(land), entries = dst.entries.slice(), tabs = dpSplit(dst.files[0]);
+  const imp = importer({ tabs: dpSplit(src.files[0]), entries: src.entries }, { tabs, entries: dst.entries }, entries);
+  const huntBg = landHuntBg(land, imp);
+  if (!huntBg) return rom;
+  imp.done();
+  const built = C.buildRom({ rom: new Uint8Array(rom), entries, files: [null, null, dst.files[2]], limit: dst.limit, assetEnd: dst.assetEnd }, new Map(), dpJoin(tabs)).rom;
+  return sixFix(extraAdd(built, X, { huntBg }));
+}
+/* SIX_PL3: a site in a leaf routine: mov r12,lr; bl helper; mov lr,r12 (else bl helper; nop; nop) */
+function leafHook(call, target, leaf) {
+  const lookup = branch(call, target, true);
+  return Uint8Array.from(leaf ? [0xF4, 0x46, ...lookup, 0xE6, 0x46] : [...lookup, 0x00, 0xBF, 0x00, 0xBF]);
+}
+/* SIX_PL3: leaf sites a Studio before test30 hooked with a plain call (the egg hunt pictures, huntBg) */
+function leafOld(rom) {
+  const info = sixInfo(rom);
+  if (!SIX_PL3 || !info || info.version < 7) return [];
+  const f = (o) => 0x11000 + o, fn = (k) => u32(rom, SIX_OFF + P_FN + 4 * k) & ~1, bad = [];
+  for (const X of EXTRAS) if (u32(rom, SIX_OFF + 32) & X.bit) for (const [o, r, , , leaf] of X.sites[info.kind] || []) {
+    if (!leaf || hex(rom, f(o), 8) !== hex(leafHook(XIP(f(o)), fn(FN_TAB[r]), false), 0, 8)) continue;
+    for (let e = SIX_OFF + T_SITES; e + 12 <= SIX_OFF + T_MORE && u32(rom, e); e += 12)
+      if (u32(rom, e) === ((XIP(f(o)) + 4) | 1)) { bad.push([o, r, e]); break; }
+  }
+  return bad;
+}
+function leafFix(rom) {
+  const bad = leafOld(rom);
+  if (!bad.length) return rom;
+  const out = new Uint8Array(rom), f = (o) => 0x11000 + o, fn = (k) => u32(rom, SIX_OFF + P_FN + 4 * k) & ~1;
+  for (const [o, r, e] of bad) { const call = XIP(f(o)) + 2; w32(out, e, (call + 4) | 1); out.set(leafHook(call, fn(FN_TAB[r]), true), f(o)); }
   return out;
 }
 function extraCan(rom, kind, X) { const f = (o) => 0x11000 + o; return X.sites[kind].every(([o, r, t]) => hex(rom, f(o), 8) === hex(movPairBytes(r, t), 0, 8)); }
@@ -160,6 +239,50 @@ function huntRow(rom, r, bitBase) {
   const cat = Fd ? Fd.itemCatalog(rom) : [], pic = new Map(cat.map((x) => [x.id, x.pic]));
   const out = [];
   for (const [id, bit] of HUNT_ROWS[r]) { if (!pic.has(id)) throw new Error('item ' + id + ' missing'); out.push(pic.get(id), id, bitBase === undefined ? bit : bitBase + (bit % 6)); }
+  return out;
+}
+
+function sixShopMealFlags(rom) {
+  const archive = C.arc2Parse(rom, C.ASSET_BASE);
+  const data = archive.ents[0];
+  if (!data || data.flags || data.ulen < 48 || data.ulen > data.clen || data.offset + data.clen > archive.length + 16) return [];
+  const base = C.ASSET_BASE + data.offset;
+  const start = u32(rom, base + 40) * 2, end = u32(rom, base + 44) * 2;
+  if (start < 48 || end <= start || end > data.ulen || (end - start) % SHOP_ITEM_SIZE) return [];
+  const flags = new Map();
+  for (let at = base + start; at < base + end; at += SHOP_ITEM_SIZE) {
+    const id = u16(rom, at);
+    if (id < 5021 || id > 5032) continue;
+    if (flags.has(id)) return [];
+    flags.set(id, at + SHOP_FLAGS_OFF);
+  }
+  return flags.size === 12 ? [...flags.values()] : [];
+}
+
+function sixShopUpdateNeeded(rom) {
+  const info = sixInfo(rom);
+  if (SIX_PL2) {   // 1.7.7 SIX_PL2: also older ROMs that sell the meals from level 6 only
+    if (info?.kind !== 'gen3' || info.version !== SIX_VERSION || (u32(rom, SIX_OFF + 32) & SHOP_MEALS_LEVEL)) return false;
+    const installed = (u32(rom, SIX_OFF + 32) & SHOP_MEALS) !== 0, flags = sixShopMealFlags(rom);
+    return flags.length > 0 && flags.every(at => u16(rom, at) === (installed ? SHOP_FOR_SALE : 0) &&
+      u16(rom, at - SHOP_FLAGS_OFF + SHOP_LEVEL_OFF) === SHOP_NATIVE_MEAL_LEVEL);
+  }
+  if (info?.kind !== 'gen3' || info.version !== SIX_VERSION || (u32(rom, SIX_OFF + 32) & SHOP_MEALS)) return false;
+  const flags = sixShopMealFlags(rom);
+  return flags.length > 0 && flags.every(at => u16(rom, at) === 0);
+}
+
+function sixShopUpdate(rom) {
+  if (!sixShopUpdateNeeded(rom)) return rom;
+  const out = new Uint8Array(rom);
+  // Restore the native Land/Water/Sky recipes to the shop, with their original
+  // prices and unlock levels. Ingredients keep their egg hunt availability.
+  for (const at of sixShopMealFlags(rom)) {
+    w16(out, at, SHOP_FOR_SALE);
+    if (SIX_PL2) w16(out, at - SHOP_FLAGS_OFF + SHOP_LEVEL_OFF, SHOP_SIX_FIELD_MEAL_LEVEL);   // the donor meals from the base edition's level
+  }
+  w32(out, SIX_OFF + 32, u32(out, SIX_OFF + 32) | SHOP_MEALS | (SIX_PL2 ? SHOP_MEALS_LEVEL : 0));
+  w32(out, C.ASSET_BASE + 4, C.arc2Checksum(out, C.ASSET_BASE, u32(out, C.ASSET_BASE + 8)));
   return out;
 }
 // v1 and v2 (1.2.0, 1.2.1) of Tropical/Glacier jumped from these places too
@@ -179,8 +302,23 @@ const LAND_FP = [[0x11000 + 0x38AA6, '46f61811c1f20801'], [0x11000 + 0x4D316, '0
 // (walk ground and objects 0x56316/0x56624, objects of the scene at 0x7FEA4). Land: script 2131+field, pictures
 // 1437+field (table 0x1007AD60), 1443+field (0x1004D860), 1440+field and 1446+field (0x1006D77A/0x1006D79A).
 // The old values (scripts 1558..1567) left the WALKING game of the PLAY list black on Land, Water and Sky.
-const SCENE_LAND = true;
-const LAND_SCENE = SCENE_LAND ? [0x853, 1437, 1443, 1440, 1446] : [0x853, 1558, 1564, 1561, 1567], LAND_WAGON = [1464, 1467], LAND_EGG = 180;
+const SCENE_LAND = 0x200;
+const LAND_SCENE = [0x853, 1437, 1443, 1440, 1446], LAND_WAGON = [1464, 1467], LAND_EGG = 180;
+/* 1.7.7 SIX_PL2: six-field fixes from ParaLab 0.2.186 by ZW Cai (GPLv3): Catching Poop vacuum and special pickup,
+ * snow only on Glacier (rain on Water), Cleaning Dust time-out animation, Shirotamas pictures of the field, the three
+ * pictures of the egg hunt cutscene, Matching Meals result animations of Land, shop meals from the same level.
+ * Our egg hunt pictures (huntBg) lie at 0x710, so the scene helpers moved down to 0x6A0..0x708 (six.s). */
+const SIX_PL2 = true;
+const SHIRO_TABLE = 0x1009474A, SHIRO_CODE = 0x6C8, SHIRO_ROWS = 0x6F0, SHIRO_END = 0x708;
+const SHIRO_SITES = [[0x6BB46, 1], [0x6BD8A, 1], [0x6BFEC, 1], [0x91074, 0]];
+const EGG_CUTSCENE = {
+  name: 'eggCut', on: () => SIX_PL2, bit: 0x2000, at: 0x6A0,
+  sites: { gen3: [[0x435C0, 1, 0x10093382, 'eggPic']] },
+  // The three original pictures are already present in Tropical/Glacier.
+  tab: () => [135, 136, 137],
+};
+const SHOP_MEALS_LEVEL = 0x4000;   // ParaLab uses 0x800, that is our huntBg bit
+const SHOP_LEVEL_OFF = 32, SHOP_NATIVE_MEAL_LEVEL = 6, SHOP_SIX_FIELD_MEAL_LEVEL = 3;
 // Jade Forest keeps the Sky pictures and scripts itself: Sky values in Jade's own numbers
 const JADE_SKY = { bg: [773, 774, 775, 775, 776, 777, 777, 778, 779, 779, 780, 781, 781, 780, 781, 781],
   speed: [1371, 1372, 1373], egg: [183], scene: [2273, 1670, 1676, 1673, 1679], wagon: [1576, 1579, 1580, 1581],
@@ -396,9 +534,32 @@ function importer(src, dst, entries) {
  */
 const SIX_GAMES = true;
 const G_SCENES = [44, 45, 46, 47, 48, 49, 50, 51, 92, 95, 96, 97];   // lab card list (44, 45..51 back from game k), result, games
-const G_SEQ = [[0, 1, 2, 3, 6, 5], [0, 1, 2, 3, 4, 5]];
+// Seven Tropical/Glacier games, plus the three distinct Land variants.
+const G_SEQ = [0, 1, 2, 3, 4, 5, 6, 0xA, 0xB, 0xE];
+const G_OPEN = 0x1001FEBA, G_OPEN_ORIG = '5bf02dff', G_ALL = 0x100;
 const G_NAV = [[0x1002FFE4, 1], [0x1003003A, 2]];       // ldrh.w r1,[r2,#126] -> six_cnext / six_cprev
 const G_NAV_ORIG = 'b2f87e10';
+const G_BG_SITE = 0x1008F89C;
+// 1.7.7 SIX_PL2 (ParaLab 0.2.186): Cleaning Dust time-out, Matching Meals results, Catching Poop cells, weather
+const DUST_LOSS_SITE = 0x63DC6, DUST_LOSS_ORIG = 0x10095748;
+const DUST_LOSS_CODE = 0x6A8, DUST_LOSS_ROWS = 0x6C0;
+// Existing archive scripts with the same scene and sprite content as the Land variants.
+const DUST_LOSS_SCRIPTS = [2587, 2585, 2583, 2581];
+const dustLossHook = () => branch(XIP(DUST_LOSS_SITE), SIX_XIP + DUST_LOSS_CODE, true);
+const MATCHING_RESULT = [[0x1007107A, 2001], [0x100710B8, 1985], [0x100710F6, 1993], [0x10071136, 1997]];
+const MATCHING_RESULT_FLAG = 0x1000;
+const G_POOP_SPAWN = 0x10051C5A, G_POOP_SPAWN_OFF = 0x62C5A, G_POOP_SPAWN_ORIG = '18f0adfe';
+const G_POOP_ENTRY = 0xAC8, G_POOP_TAIL = 0xAF0;
+const G_PICKUP_ENTRY = 0x350, G_PICKUP_END = 0x36C;
+const G_PICKUP_SITES = [0xA03C0, 0xA0606], G_PICKUP_ORIG = '6ff35f20';
+const pickupHook = at => branch(XIP(at), SIX_XIP + G_PICKUP_ENTRY, true);
+const WEATHER_ENTRY = 0x36C, WEATHER_END = 0x380;
+const WEATHER_SITE = 0x26E1C, WEATHER_ORIG = '9df91f00';
+const weatherHook = () => branch(XIP(WEATHER_SITE), SIX_XIP + WEATHER_ENTRY, true);
+// The original Land and Jade Catching Poop backgrounds already exist in the
+// Tropical/Glacier archive. Entries are ordered by the native transition code.
+const G_BG_LAND = [2126, 2127, 2128, 2129, 2130];
+const G_BG_JADE = [2140, 2141, 2126, 2127, 2128];
 const G_SITES = [
   ['0x10050b1e','w','r0',"",1225,'c',997,3],
   ['0x10050b46','w','r1',"",2626,'s',1967,3],
@@ -477,7 +638,7 @@ const G_TABS = [
   ['0x100306c4','r0','cardName',3],
   ['0x100478e2','r0','cardName',3],
   ['0x10047baa','r0','cardName',3],
-  ['0x1008f89c','r0','bg03',3],
+  [G_BG_SITE,'r0','bg03',3],
   ['0x1008f8d0','r0','bg03',3],
   ['0x1008f906','r0','bg03',3],
   ['0x1008f934','r0','bg03',3],
@@ -497,10 +658,10 @@ const G_TABLES = {
   cardName: { addr: 0x10093560, n: 8, w: 2, f1: [[0,'=',803],[1,'=',804],[2,'=',805],[3,'=',806],[6,'=',807],[5,'=',808]], f2: [[0,'=',803],[1,'=',804],[2,'=',805],[3,'=',806],[5,'=',808]] },
   cardLevel: { addr: 0x10093976, n: 7, w: 2, f1: [[0,'=',1],[1,'=',4],[2,'=',4],[3,'=',4],[6,'=',1],[5,'=',1]], f2: [[0,'=',1],[1,'=',4],[2,'=',4],[3,'=',4],[5,'=',1]] },
   intro03: { addr: 0x10094368, n: 2, w: 2, f1: [[0,'s',2005],[1,'s',2015]], f2: [[0,'s',2005],[1,'s',2015]] },
-  bg03: { addr: 0x10091CC4, n: 5, w: 2, f1: [[0,'p',1402],[1,'p',1402],[2,'p',1402],[3,'p',1402],[4,'p',1402]], f2: [[0,'p',1402],[1,'p',1402],[2,'p',1402],[3,'p',1402],[4,'p',1402]] },
+  bg03: { addr: 0x10091CC4, n: 5, w: 2, f1: G_BG_LAND.map((id, i) => [i, '=', id]), f2: G_BG_JADE.map((id, i) => [i, '=', id]) },
   play: { addr: 0x10094140, n: 24, w: 2, f1: [[0,'=',809],[2,'=',101],[12,'=',811],[14,'=',103],[18,'=',812],[20,'=',104]] },
 };
-const P_GM = 0x980, P_GM_FN = 0x9B0;
+const P_GM = 0x980, P_GM_FN = 0x9B0, P_GM_END = 0xB00;
 
 /* movw / mov.w / addw / add.w with an immediate: kind w or a, rd, rn, value */
 function immDec(b, o) {
@@ -515,7 +676,7 @@ function immDec(b, o) {
   return null;
 }
 /** Finds Land resources in this ROM (same content) or copies them over. */
-function translator(L, tt, entries) {
+function translator(L, tt, entries, exactScripts = false, scriptOperand = (_, value) => value) {
   const lix = words(L.tabs[4]), lcw = words(L.tabs[5]), lsx = words(L.tabs[13]), lsw = words(L.tabs[14]);
   const tix = words(tt[4]), tcw = words(tt[5]), tsx = words(tt[13]), tsw = words(tt[14]);
   const n0 = { c: tix.length, s: tsx.length };
@@ -537,6 +698,7 @@ function translator(L, tt, entries) {
       if (o.mask & 0x80 && p.length) {
         if (o.op === 16) { const r = sub(p[0]); if (r === null) return null; p[0] = r; }
         else if (o.op === 1) { const r = spr(p[0]); if (r === null) return null; p[0] = r; }
+        else if (SIX_PL3) p[0] = scriptOperand(o.op, p[0]);
       }
       out.push(o.op | (o.mask << 8), ...p);
     }
@@ -577,20 +739,30 @@ function translator(L, tt, entries) {
     if ((w[0] >> 12) === 5 && shape(tScr(g[3])) !== shape(lScr(w[3]))) return null;
     return i + off;
   };
-  const gSpr = new Map(), gScr = new Map(), gComp = new Map();
+  const gSpr = new Map(), gScr = new Map(), gComp = new Map(), spriteFlags = [];
   const sprite = (i) => {
     if (gSpr.has(i)) return gSpr.get(i);
-    let j = findSprite(i); if (j === null) { j = entries.length; entries.push(L.entries[i]); tSpr.set(key(L.entries[i]), j); }
+    let j = findSprite(i);
+    if (j === null) {
+      j = entries.length; entries.push(L.entries[i]); tSpr.set(key(L.entries[i]), j);
+      if (SIX_PL3 && exactScripts) spriteFlags.push([j, u16(L.tabs[12], 2 * i)]);   // SIX_PL3: the sprite's flags come along
+    }
     gSpr.set(i, j); return j;
   };
   const script = (a) => {
     if (gScr.has(a)) return gScr.get(a);
-    let j = looseScript(a); if (j !== null) { gScr.set(a, j); return j; }
+    let j = exactScripts ? findScript(a) : looseScript(a);
+    if (j !== null) { gScr.set(a, j); return j; }
     j = tsx.length; gScr.set(a, j); tsx.push(tsw.length / 2); tsw.push(0, 0);
     const out = [lScr(a)[0]];
     for (const o of parseScript(lScr(a))) {
       const p = o.p.slice();
-      if (o.mask & 0x80 && p.length) { if (o.op === 16) p[0] = script(p[0]); else if (o.op === 1) p[0] = sprite(p[0]); else if (o.op === 15 && OP15[p[0]]) p[0] = OP15[p[0]]; }
+      if (o.mask & 0x80 && p.length) {
+        if (o.op === 16) p[0] = script(p[0]);
+        else if (o.op === 1) p[0] = sprite(p[0]);
+        else if (o.op === 15 && OP15[p[0]] && (!SIX_PL3 || L.entries !== entries)) p[0] = OP15[p[0]];
+        else if (SIX_PL3) p[0] = scriptOperand(o.op, p[0]);
+      }
       out.push(o.op | (o.mask << 8), ...p);
     }
     if (out.length & 1) out.push(0xFCBD);
@@ -609,6 +781,12 @@ function translator(L, tt, entries) {
   };
   const res = (kind, v) => (kind === 'c' ? comp(v) : kind === 's' ? script(v) : sprite(v));
   const done = () => {
+    if (spriteFlags.length) {
+      const flags = new Uint8Array(2 * entries.length);
+      flags.set(tt[12]);
+      for (const [id, value] of spriteFlags) w16(flags, 2 * id, value);
+      tt[12] = flags;
+    }
     // scripts: rebuild the added ones in order (their sizes were not known when the numbers were given)
     if (pend.length) {
       pend.sort((a, b) => a[0] - b[0]);
@@ -652,7 +830,7 @@ function gamesBuild(rom, X, base) {
     patches.push([xip, 4]);
   }
   for (const [a, rd, name, fams, flags = 0] of G_TABS) {
-    const xip = parseInt(a, 16), t = movPair(rom, f(xip));
+    const xip = Number(a), t = movPair(rom, f(xip));
     if (t !== G_TABLES[name].addr) throw new Error('game table place changed ' + a);
     site(xip, REG(rd), 0xFF, [t, fams & 1 && tabAt[name + 1] ? tabAt[name + 1] : t, fams & 2 && tabAt[name + 2] ? tabAt[name + 2] : t], flags);
     patches.push([xip, 8]);
@@ -671,7 +849,8 @@ function gamesBuild(rom, X, base) {
 function kindOf(rom) {
   if (rom.length !== 0x1000000) return null;
   const a = u32(rom, 0xD29000), b = u32(rom, 0xD49000);
-  if (a === 5 || a === 6) return 'gen3';
+  const footer = u32(rom, 0xD29FF8);
+  if (a === 5 || a === 6 || (a === 4 && ((footer + 4) >>> 0) === 0x96CB83B8 && u32(rom, 0xD29FFC) === (~footer >>> 0))) return 'gen3';
   if (b === 4) return 'jade';
   return null;
 }
@@ -681,7 +860,106 @@ function sixInfo(rom) {
   return { version, kind: version >= 3 && u32(rom, SIX_OFF + 28) === 1 ? 'jade' : 'gen3', flagOff: u32(rom, SIX_OFF + 12),
     sprites: u32(rom, SIX_OFF + 16), comps: u32(rom, SIX_OFF + 20), anims: version >= 2 ? u32(rom, SIX_OFF + 24) : 0,
     planet: version >= 5 && (u32(rom, SIX_OFF + 32) & 1) === 1, fieldMenu: version >= 6 && (u32(rom, SIX_OFF + 32) & 2) === 2,
-    games: version >= 7 && (u32(rom, SIX_OFF + 32) & 4) === 4, dna: version >= 7 && (u32(rom, SIX_OFF + 32) & 8) === 8, hunt: version >= 7 && (u32(rom, SIX_OFF + 32) & 16) === 16, food: version >= 7 && (u32(rom, SIX_OFF + 32) & 64) === 64, scene: version >= 7 && (u32(rom, SIX_OFF + 32) & 128) === 128, gamesRest: version >= 7 ? u32(rom, SIX_OFF + 36) : 0 };
+    // On the stock 1.7.6 helper bit 0x80 marked the WALKING repair.
+    // Fork helpers used that bit for the cleanup hooks instead.
+    scene: version >= 7 && (!!(u32(rom, SIX_OFF + 32) & SCENE_LAND) ||
+      (!!(u32(rom, SIX_OFF + 32) & CLEAN_FLAG) && hex(rom, CLEAN_SITES[0][0], 4) === CLEAN_SITES[0][1])),
+    allLabGames: version >= 7 && !!(u32(rom, SIX_OFF + 32) & G_ALL),
+    games: version >= 7 && (u32(rom, SIX_OFF + 32) & 4) === 4, dna: version >= 7 && (u32(rom, SIX_OFF + 32) & 8) === 8, hunt: version >= 7 && (u32(rom, SIX_OFF + 32) & 16) === 16, food: version >= 7 && (u32(rom, SIX_OFF + 32) & 64) === 64, gamesRest: version >= 7 ? u32(rom, SIX_OFF + 36) : 0 };
+}
+// Replace the complete adult-only branch in existing v7 helpers. All entry
+// points, configuration and appended graphics stay at their original addresses.
+const ADULT_FIELDS_AT = SIX_OFF + 0x862;
+const ADULT_FIELDS_OLD = 'ea7db25cd20708d000202070012060700220a0700327084628e0';
+const ADULT_FIELDS_NEW = 'eb7df25c22f00102f25406e000bf00bf00bf00bf00bf00bf00bf';
+const P_CLEAN_LIST = 0xB00, CLEAN_LIST_END = 0xB40, P_CLEAN = 0xF60, CLEAN_FLAG = 128;
+const CLEAN_SITES = [
+  [0x38886, 'eef7a7ff', P_CLEAN_LIST],
+  [0x560A6, '91f92810', P_CLEAN],
+  [0x56056, '2bf09df8', 0xF70],
+  [0x2196A, '07f0b5ff', 0xFB0],
+];
+const TOY_ENTRIES = 0xAD4, TOY_ENTRIES_END = 0xAF0, TOY_CODE = 0xB40;
+const TOY_SITES = [
+  [0x389CE, 'eef703ff', 0], // placement scene's field list
+  [0x55048, '90f93000', 1], [0x55538, '90f93000', 1],
+  [0x55390, '91f93010', 2],
+  [0x55050, '2cf056f9', 3], [0x55540, '2bf0defe', 3],
+  [0x5565A, '29f0d3f8', 4], // check for toys displaced by the new placement
+  [0x5568C, '3ff062fb', 5], [0x556AE, '3ff071fa', 6],
+];
+/* 1.7.7 SIX_PL3 (ParaLab 0.2.189 by ZW Cai, GPLv3): the toy picker reads the field bit of positions 3..5 from the
+ * other bank (toy_field_bit), the arrows of the placement scene use the six positions, toy_slot_r0/toy_in_bank only
+ * map positions 3..5. A ROM with the toys of 1.7.7 test23..29 gets the new toy code again. */
+const TOY_FIELD_BIT = 0x168, TOY_FIELD_BIT_END = 0x1B0;
+const TOY_FIELD_BIT_SITES = [[0x55126, 'd4f717f9'], [0x552AE, 'd4f753f8'], [0x552D6, 'd4f73ff8']];
+const toyFieldBitHook = at => branch(XIP(at), SIX_XIP + TOY_FIELD_BIT, true);
+const TOY_ARROW_SITES = [[0x8263C, '91f93010', 2], [0x8287C, '90f93000', 1]];
+function sixToyArrowUpdateNeeded(rom) {
+  if (!SIX_PL3 || !TOY_ARROW_SITES.every(([at, original]) => hex(rom, at, 4) === original)) return false;
+  const hooks = sixToyHooks(rom.subarray(SIX_OFF, SIX_OFF + P_DNA));
+  return !!hooks && hooks.every(([at, bytes]) => hex(rom, at, 4) === hex(bytes, 0, 4));
+}
+function sixToyUpdateNeeded(rom) {
+  if (SIX_PL3) {
+    if (!TOY_FIELD_BIT_SITES.every(([at, orig]) => hex(rom, at, 4) === orig) ||
+        !rom.subarray(SIX_OFF + TOY_FIELD_BIT, SIX_OFF + TOY_FIELD_BIT_END).every(byte => byte === 0)) return false;
+    const previous = sixToyHooks(rom.subarray(SIX_OFF, SIX_OFF + P_DNA));
+    if (previous && previous.every(([at, bytes]) => hex(rom, at, 4) === hex(bytes, 0, 4))) return true;
+  }
+  return TOY_SITES.every(([at, orig]) => hex(rom, at, 4) === orig) &&
+    rom.subarray(SIX_OFF + TOY_ENTRIES, SIX_OFF + TOY_ENTRIES_END).every(byte => byte === 0) &&
+    rom.subarray(SIX_OFF + TOY_CODE, SIX_OFF + P_DNA).every(byte => byte === 0);
+}
+function sixToyHooks(blob, sites = TOY_SITES) {
+  if (!blob || blob.length < P_DNA) return null;
+  const hooks = sites.map(([at, , entry]) => {
+    const fn = u32(blob, TOY_ENTRIES + 4 * entry);
+    return (fn & 1) && fn >= SIX_XIP + TOY_CODE && fn < SIX_XIP + P_DNA
+      ? [at, branch(XIP(at), fn & ~1, true)] : null;
+  });
+  return hooks.every(Boolean) ? hooks : null;
+}
+function sixAdultUpdateNeeded(rom) {
+  return hex(rom, ADULT_FIELDS_AT, ADULT_FIELDS_OLD.length / 2) === ADULT_FIELDS_OLD;
+}
+function sixCleanUpdateNeeded(rom) {
+  return CLEAN_SITES.every(([at, orig]) => hex(rom, at, orig.length / 2) === orig) &&
+    rom.subarray(SIX_OFF + P_CLEAN_LIST, SIX_OFF + CLEAN_LIST_END).every(byte => byte === 0) &&
+    rom.subarray(SIX_OFF + P_CLEAN, SIX_OFF + 0x1000).every(byte => byte === 0xFF);
+}
+function sixFieldsUpdateNeeded(rom) {
+  const info = sixInfo(rom);
+  if (SIX_JADE_DNA && info?.kind === 'jade') return info.fieldMenu && info.version === SIX_VERSION && info.dna && sixAdultUpdateNeeded(rom);
+  return info?.kind === 'gen3' && info.fieldMenu && info.version === SIX_VERSION && info.dna &&
+    (sixAdultUpdateNeeded(rom) || sixCleanUpdateNeeded(rom) || sixToyUpdateNeeded(rom) || sixToyArrowUpdateNeeded(rom));
+}
+function sixFieldsUpdate(rom, blob) {
+  if (!sixFieldsUpdateNeeded(rom)) return rom;
+  const adult = sixAdultUpdateNeeded(rom), gen3 = sixInfo(rom).kind === 'gen3';
+  const clean = gen3 && blob && blob.length > 0xFB0 && sixCleanUpdateNeeded(rom);
+  const toy = gen3 && sixToyUpdateNeeded(rom) && (!SIX_PL3 || blob?.subarray(TOY_FIELD_BIT, TOY_FIELD_BIT_END).some(Boolean)) && sixToyHooks(blob);
+  const arrows = SIX_PL3 && gen3 && (toy || sixToyArrowUpdateNeeded(rom)) &&
+    TOY_ARROW_SITES.every(([at, original]) => hex(rom, at, 4) === original) &&
+    sixToyHooks(toy ? blob : rom.subarray(SIX_OFF, SIX_OFF + P_DNA), TOY_ARROW_SITES);
+  if (!adult && !clean && !toy && !arrows) return rom;
+  const out = new Uint8Array(rom);
+  if (adult) out.set(bookBytes(ADULT_FIELDS_NEW), ADULT_FIELDS_AT);
+  if (clean) {
+    out.set(blob.subarray(P_CLEAN_LIST, CLEAN_LIST_END), SIX_OFF + P_CLEAN_LIST);
+    out.set(blob.subarray(P_CLEAN), SIX_OFF + P_CLEAN);
+    for (const [at, , target] of CLEAN_SITES) out.set(branch(XIP(at), SIX_XIP + target, true), at);
+    w32(out, SIX_OFF + 32, u32(out, SIX_OFF + 32) | CLEAN_FLAG | (sixInfo(rom).scene ? SCENE_LAND : 0));
+  }
+  if (toy) {
+    if (SIX_PL3) out.set(blob.subarray(TOY_FIELD_BIT, TOY_FIELD_BIT_END), SIX_OFF + TOY_FIELD_BIT);
+    out.set(blob.subarray(TOY_ENTRIES, TOY_ENTRIES_END), SIX_OFF + TOY_ENTRIES);
+    out.set(blob.subarray(TOY_CODE, P_DNA), SIX_OFF + TOY_CODE);
+    for (const [at, patch] of toy) out.set(patch, at);
+    if (SIX_PL3) for (const [at] of TOY_FIELD_BIT_SITES) out.set(toyFieldBitHook(at), at);
+  }
+  if (arrows) for (const [at, patch] of arrows) out.set(patch, at);
+  return out;
 }
 const movPairBytes = (r, t) => concat([movEnc(r, t & 0xFFFF), movEnc(r, t >>> 16, true)]);
 /** Can this ROM get more fields? (Tropical/Glacier: Land, Water, Sky; Jade Forest: Sky) */
@@ -702,13 +980,20 @@ function sixSource(land) {
 }
 /** Does this ROM need a Land, Water or Sky ROM for its extra fields? (Jade Forest does not) */
 /** SCENE_LAND: six fields of an older Studio with the wrong walk pictures; saving again with the Land ROM fixes them. */
-function sixStale(si) { return SCENE_LAND && !!si && si.kind === 'gen3' && !si.scene; }
+function sixStale(si) { return !!si && si.kind === 'gen3' && !si.scene; }
 function sixNeedsSource(rom) { return kindOf(rom) === 'gen3'; }
 /** Takes the extra fields out again (firmware places, helper page, added pictures and scripts). */
 function sixStrip(rom) {
   const info = sixInfo(rom);
   if (!info) return rom;
   const out = new Uint8Array(rom), K = KINDS[info.kind], f = (o) => 0x11000 + o;
+  if (info.kind === 'gen3' && info.version === SIX_VERSION && (u32(rom, SIX_OFF + 32) & SHOP_MEALS)) {
+    for (const at of sixShopMealFlags(rom)) {
+      w16(out, at, u16(out, at) & ~SHOP_FOR_SALE);
+      const level = at - SHOP_FLAGS_OFF + SHOP_LEVEL_OFF;
+      if ((u32(rom, SIX_OFF + 32) & SHOP_MEALS_LEVEL) && u16(rom, level) === SHOP_SIX_FIELD_MEAL_LEVEL) w16(out, level, SHOP_NATIVE_MEAL_LEVEL);
+    }
+  }
   const put = (o, h) => { for (let k = 0; k < h.length / 2; k++) out[o + k] = parseInt(h.substr(2 * k, 2), 16); };
   if (info.dna) dnaStrip(out, K, info);
   if (info.food && K.food) foodStrip(out, K);
@@ -721,12 +1006,20 @@ function sixStrip(rom) {
     const r = info.gamesRest, n = u32(out, r);
     for (let k = 0; k < n && k < 4096; k++) { const o = r + 4 + 16 * k, xip = u32(out, o), len = u32(out, o + 4); out.set(out.slice(o + 8, o + 8 + len), xip - 0x10000000 + 0x11000); }
   }
+  if (info.allLabGames) put(f(G_OPEN - 0x10000000), G_OPEN_ORIG);
+  // SIX_PL2 parts come out whenever they are there (also with the switch off)
+  if (info.allLabGames && hex(out, G_POOP_SPAWN_OFF, 4) === hex(branch(G_POOP_SPAWN, SIX_XIP + G_POOP_ENTRY, true), 0, 4)) put(G_POOP_SPAWN_OFF, G_POOP_SPAWN_ORIG);
+  if (info.allLabGames) for (const at of G_PICKUP_SITES) if (hex(out, at, 4) === hex(pickupHook(at), 0, 4)) put(at, G_PICKUP_ORIG);
+  if (info.kind === 'gen3' && hex(out, WEATHER_SITE, 4) === hex(weatherHook(), 0, 4)) put(WEATHER_SITE, WEATHER_ORIG);
+  if (info.kind === 'gen3') for (const [at, r] of SHIRO_SITES) if ([shiroHook(at, r, true), shiroHook(at, r, false)].some(h => hex(out, at, 4) === hex(h, 0, 4))) out.set(movPairBytes(r, SHIRO_TABLE), at);
+  if (info.allLabGames && hex(out, DUST_LOSS_SITE, 4) === hex(dustLossHook(), 0, 4)) out.set(movPairBytes(1, DUST_LOSS_ORIG), DUST_LOSS_SITE);
   out.fill(0xFF, SIX_OFF, SIX_OFF + 0x1000);
   if (u32(out, B_OFF) === B_MAGIC) out.fill(0xFF, B_OFF, 0x1000000);
   if (info.kind === 'jade') return out;
   const T = C.openRom(out), tabs = dpSplit(T.files[0]);
   const ix = words(tabs[4]), cw = words(tabs[5]);
   tabs[4] = toBytes(ix.slice(0, info.comps)); tabs[5] = toBytes(cw.slice(0, ix[info.comps]));
+  if (u32(rom, SIX_OFF + 32) & MATCHING_ACTOR_FLAG) tabs[12] = tabs[12].subarray(0, 2 * info.sprites);   // SIX_PL3 sprite flags
   if (info.version >= 2) { const S = scripts(tabs); tabs[13] = toBytes(S.ix.slice(0, info.anims)); tabs[14] = toBytes(S.w.slice(0, 2 * S.ix[info.anims])); }
   return C.buildRom({ rom: out, entries: T.entries.slice(0, info.sprites), files: [null, null, T.files[2]], limit: T.limit, assetEnd: T.assetEnd }, new Map(), dpJoin(tabs)).rom;
 }
@@ -763,8 +1056,12 @@ function fmInstall(out, page, K) {
 function install(out, kind, blob, alt, counts, planet, fieldMenu, games) {
   const K = KINDS[kind], f = (o) => 0x11000 + o, sites = (planet ? K.sites.concat(K.planet.sites) : K.sites).concat(...EXTRAS.filter((X) => alt[X.name]).map((X) => X.sites[kind]));
   const page = new Uint8Array(0x1000).fill(0xFF); page.set(blob.subarray(0, Math.min(blob.length, P_DNA)));
+  page.fill(0, TOY_FIELD_BIT, TOY_FIELD_BIT_END);   // SIX_PL3: these come with their hooks (sixFieldsUpdate, sixShiroUpdate)
+  page.fill(0, SHIRO_RESUME, SHIRO_RESUME + 4);
+  page.fill(0, TOY_ENTRIES, TOY_ENTRIES_END);
+  page.fill(0, P_CLEAN_LIST, P_DNA);
   w32(page, 8, K.flag); w32(page, 12, FLAG_OFF);
-  w32(page, 16, counts[0]); w32(page, 20, counts[1]); w32(page, 24, counts[2]); w32(page, 28, K.id); w32(page, 32, (planet ? 1 : 0) | (fieldMenu ? 2 : 0) | (games ? 4 : 0) | (SCENE_LAND && kind === 'gen3' ? 128 : 0) | EXTRAS.reduce((m, X) => m | (alt[X.name] ? X.bit : 0), 0)); w32(page, 36, games ? games.rest : 0);
+  w32(page, 16, counts[0]); w32(page, 20, counts[1]); w32(page, 24, counts[2]); w32(page, 28, K.id); w32(page, 32, (planet ? 1 : 0) | (fieldMenu ? 2 : 0) | (games ? 4 : 0) | (kind === 'gen3' ? SCENE_LAND : 0) | EXTRAS.reduce((m, X) => m | (alt[X.name] ? X.bit : 0), 0)); w32(page, 36, games ? games.rest : 0);
   // background table and child list
   alt.bg.forEach((v, i) => w16(page, T_BG + 2 * i, v));
   w32(page, P_BG, K.bg.table); w32(page, P_BG + 4, SIX_XIP + T_BG); w32(page, P_BG + 8, K.bg.mode);
@@ -778,9 +1075,9 @@ function install(out, kind, blob, alt, counts, planet, fieldMenu, games) {
     if (typeof v === 'number') { at[name] = v - SIX_XIP; continue; }   // a value instead of a table
     at[name] = pos; v.forEach((x, i) => w16(page, pos + 2 * i, x)); pos += (2 * v.length + 3) & ~3;
   }
-  if (pos > Math.min(0x800, ...EXTRAS.filter((X) => alt[X.name]).map((X) => X.at))) throw new Error('helper page full');
+  if (pos > Math.min(SIX_PL2 && kind === 'gen3' ? EGG_CUTSCENE.at : 0x800, ...EXTRAS.filter((X) => alt[X.name]).map((X) => X.at))) throw new Error('helper page full');
   if (12 * (sites.length + 1) > T_MORE - T_SITES) throw new Error('helper page full');
-  sites.forEach(([o, , t, name], i) => { const e = T_SITES + 12 * i; w32(page, e, (XIP(f(o)) + 4) | 1); w32(page, e + 4, t); w32(page, e + 8, SIX_XIP + at[name]); });
+  sites.forEach(([o, , t, name, leaf], i) => { const e = T_SITES + 12 * i; w32(page, e, (XIP(f(o)) + (leaf && SIX_PL3 ? 2 : 0) + 4) | 1); w32(page, e + 4, t); w32(page, e + 8, SIX_XIP + at[name]); });
   w32(page, T_SITES + 12 * sites.length, 0);
   // planet: original function, field byte, row per field slot
   w32(page, P_PMAP, K.planet.fn | 1); w32(page, P_PMAP + 4, K.planet.field);
@@ -792,47 +1089,271 @@ function install(out, kind, blob, alt, counts, planet, fieldMenu, games) {
   out.set(branch(XIP(f(K.bg.at)), fn(FN_BG), false), f(K.bg.at));
   { const src = XIP(f(K.child.at)), b = new Uint8Array(6); b.set(branch(src, fn(FN_CHILD), true));
     w16(b, 4, 0xE000 | (((XIP(f(K.child.back)) - (src + 8)) >> 1) & 0x7FF)); out.set(b, f(K.child.at)); }
-  for (const [o, r] of sites) { const b = new Uint8Array(8); b.set(branch(XIP(f(o)), fn(FN_TAB[r]), true)); w16(b, 4, 0xBF00); w16(b, 6, 0xBF00); out.set(b, f(o)); }
+  for (const [o, r, , , leaf] of sites) out.set(leafHook(XIP(f(o)) + (leaf && SIX_PL3 ? 2 : 0), fn(FN_TAB[r]), !!leaf && SIX_PL3), f(o));
   if (planet) for (const o of K.planet.calls) out.set(branch(XIP(f(o)), fn(FN_PMAP), true), f(o));
   if (games) gamesInstall(out, page, K, games);
   out.set(page, SIX_OFF);
   return out;
 }
+function gameHook(at, page, entry) {
+  return branch(at, u32(page, P_GM_FN + 4 * entry) & ~1, true);
+}
+function gamesConfigure(out, page) {
+  const open = G_OPEN - 0x10000000 + 0x11000;
+  if (hex(out, open, 4) !== G_OPEN_ORIG) throw new Error('Lab menu opening routine changed');
+  page.set(G_SCENES, P_GM + 0x0C);
+  page.fill(0, P_GM + 0x18, P_GM + 0x28);
+  page.set(G_SEQ, P_GM + 0x18);
+  w32(page, 32, u32(page, 32) | G_ALL);
+  out.set(gameHook(G_OPEN, page, 3), open);
+}
 function gamesInstall(out, page, K, games) {
-  const g = (k) => u32(page, P_GM_FN + 4 * k) & ~1, fo = (x) => x - 0x10000000 + 0x11000;
+  const fo = xip => xip - 0x10000000 + 0x11000;
   w32(page, P_GM, games.list); w32(page, P_GM + 4, K.flag + 1); w32(page, P_GM + 8, 0x18001CB4);
-  page.fill(0, P_GM + 0x0C, P_GM + 0x18); G_SCENES.forEach((v, i) => { page[P_GM + 0x0C + i] = v; });
-  page.fill(0xFF, P_GM + 0x18, P_GM + 0x28); G_SEQ.forEach((q, fam) => q.forEach((v, i) => { page[P_GM + 0x18 + 8 * fam + i] = v; }));
+  gamesConfigure(out, page);
   for (const [xip, len] of games.patches) {
-    const b = new Uint8Array(len); b.set(branch(xip, g(0), true)); if (len === 8) { w16(b, 4, 0xBF00); w16(b, 6, 0xBF00); }
+    const b = new Uint8Array(len); b.set(gameHook(xip, page, 0)); if (len === 8) { w16(b, 4, 0xBF00); w16(b, 6, 0xBF00); }   // Paramix: both halfwords nop (as 1.7.6)
     out.set(b, fo(xip));
   }
-  for (const [xip, k] of G_NAV) { if (hex(out, fo(xip), 4) !== G_NAV_ORIG) throw new Error('game place changed ' + xip.toString(16)); out.set(branch(xip, g(k), true), fo(xip)); }
+  for (const [xip, entry] of G_NAV) {
+    if (hex(out, fo(xip), 4) !== G_NAV_ORIG) throw new Error('game place changed ' + xip.toString(16));
+    out.set(gameHook(xip, page, entry), fo(xip));
+  }
+}
+function oldArcadeBackgrounds(rom, info) {
+  const begin = B_OFF;
+  const end = info.gamesRest;
+  const list = u32(rom, SIX_OFF + P_GM) - 0x60000000;
+  if (end <= begin || end >= B_END || list < begin || list >= end) return [];
+  for (let at = list; at + 20 <= end && u32(rom, at); at += 20) {
+    if (u32(rom, at) !== ((G_BG_SITE + 4) | 1) || u32(rom, at + 4) !== G_TABLES.bg03.addr) continue;
+    const offsets = [8, 12].map(off => u32(rom, at + off) - 0x60000000);
+    if (offsets.some(off => off < begin || off + 10 > list) || offsets[0] === offsets[1]) return [];
+    return offsets.flatMap((off, i) => G_BG_LAND.every((_, k) => u16(rom, off + 2 * k) === G_BG_LAND[0])
+      ? [[off, i ? G_BG_JADE : G_BG_LAND]] : []);
+  }
+  return [];
+}
+function sixLabGamesUpdateNeeded(rom) {
+  const info = sixInfo(rom);
+  return !!(info?.kind === 'gen3' && info.version === SIX_VERSION && info.games &&
+    (!info.allLabGames || oldArcadeBackgrounds(rom, info).length ||
+      (SIX_PL2 && (hex(rom, G_POOP_SPAWN_OFF, 4) === G_POOP_SPAWN_ORIG ||
+        G_PICKUP_SITES.every(at => hex(rom, at, 4) === G_PICKUP_ORIG) || dustLossUpdateNeeded(rom)))));
+}
+function sixLabGamesUpdate(rom, blob) {
+  if (!sixLabGamesUpdateNeeded(rom)) return rom;
+  const info = sixInfo(rom), out = new Uint8Array(rom);
+  for (const [at, ids] of oldArcadeBackgrounds(rom, info)) ids.forEach((id, i) => w16(out, at + 2 * i, id));
+  if (!SIX_PL2 && info.allLabGames) return out;
+  const pickupCode = SIX_PL2 && blob ? blob.subarray(G_PICKUP_ENTRY, G_PICKUP_END) : null;
+  const pickup = !!pickupCode && pickupCode.some(Boolean) && G_PICKUP_SITES.every(at => hex(out, at, 4) === G_PICKUP_ORIG);
+  if (info.allLabGames && !pickup && !dustLossUpdateNeeded(out) && hex(out, G_POOP_SPAWN_OFF, 4) !== G_POOP_SPAWN_ORIG) return out;
+  if (!blob || blob.length < P_GM_END || blob.length > 0x1000 || u32(blob, 0) !== SIX_MAGIC || u32(blob, 4) !== SIX_VERSION ||
+      (u32(blob, P_GM_FN + 12) & ~1) < SIX_XIP + P_GM_FN || (u32(blob, P_GM_FN + 12) & ~1) >= SIX_XIP + P_GM_END)
+    throw new Error('Lab game helper missing');
+  const oldPage = rom.subarray(SIX_OFF, SIX_OFF + 0x1000);
+  const page = new Uint8Array(oldPage);
+  if (!info.allLabGames) {
+    page.set(blob.subarray(P_GM_FN, SIX_PL2 ? G_POOP_ENTRY : TOY_ENTRIES), P_GM_FN);
+    const assetHooks = [...G_SITES, ...G_TABS].map(([at]) => [Number(at), 0]);
+    for (const [xip, entry] of [...assetHooks, ...G_NAV]) {
+      const at = xip - 0x10000000 + 0x11000;
+      if (!gameHook(xip, oldPage, entry).every((byte, i) => rom[at + i] === byte))
+        throw new Error('Lab game hook changed ' + xip.toString(16));
+      out.set(gameHook(xip, page, entry), at);
+    }
+    gamesConfigure(out, page);
+  }
+  if (SIX_PL2) {
+    // Catching Poop: vacuum and special pickup in their own cells
+    if (hex(out, G_POOP_SPAWN_OFF, 4) === G_POOP_SPAWN_ORIG) {
+      for (const [start, end] of [[G_POOP_ENTRY, TOY_ENTRIES], [G_POOP_TAIL, P_GM_END]]) {
+        const code = blob.subarray(start, end), target = page.subarray(start, end);
+        if (!target.every((byte, i) => byte === code[i]) && !target.every(byte => byte === 0 || byte === 0xFF))
+          throw new Error('Catching Poop helper area is occupied');
+        target.set(code);
+      }
+      out.set(branch(G_POOP_SPAWN, SIX_XIP + G_POOP_ENTRY, true), G_POOP_SPAWN_OFF);
+    }
+    if (pickup) {
+      const target = page.subarray(G_PICKUP_ENTRY, G_PICKUP_END);
+      if (!target.every((byte, i) => byte === pickupCode[i]) && !target.every(byte => byte === 0 || byte === 0xFF))
+        throw new Error('Catching Poop pickup helper area is occupied');
+      target.set(pickupCode);
+      for (const at of G_PICKUP_SITES) out.set(pickupHook(at), at);
+    }
+    dustLossUpdate(out, page, blob);
+  }
+  out.set(page, SIX_OFF);
+  return out;
+}
+/* 1.7.7 SIX_PL2 (ParaLab 0.2.186): Cleaning Dust time-out animation of the field */
+function dustLossUpdate(out, page, blob) {
+  if (!dustLossUpdateNeeded(out)) return;
+  const code = blob.subarray(DUST_LOSS_CODE, DUST_LOSS_ROWS), area = page.subarray(DUST_LOSS_CODE, SHIRO_CODE);
+  if (!code.some(Boolean) || !area.every((byte, i) => byte === code[i] || byte === 0 || byte === 0xFF)) return;
+  page.set(code, DUST_LOSS_CODE);
+  page.set(toBytes(DUST_LOSS_SCRIPTS), DUST_LOSS_ROWS);
+  out.set(dustLossHook(), DUST_LOSS_SITE);
+  w16(out, DUST_LOSS_SITE + 4, 0xBF00);
+  w16(out, DUST_LOSS_SITE + 6, 0xBF00);
+}
+function dustLossUpdateNeeded(rom) { return SIX_PL2 && hex(rom, DUST_LOSS_SITE, 8) === hex(movPairBytes(1, DUST_LOSS_ORIG), 0, 8); }
+/* 1.7.7 SIX_PL2: weather, Shirotamas, egg hunt cutscene (ParaLab 0.2.186) */
+const nativeWeather = rom => hex(rom, WEATHER_SITE, 4) === WEATHER_ORIG;
+const nativeShiro = rom => SHIRO_SITES.every(([at, r]) => hex(rom, at, 8) === hex(movPairBytes(r, SHIRO_TABLE), 0, 8));
+// SIX_PL3: the r0 site is inside a leaf routine that returns through LR: a plain branch there, the helper goes on at
+// shiro_resume (six.s 0x1BC). Before (legacy) it was a call, which overwrote LR (Shirotamas scene return address).
+const SHIRO_RESUME = 0x1BC;
+const shiroHook = (at, r, legacy = !SIX_PL3) => branch(XIP(at), SIX_XIP + SHIRO_CODE + 0x10 * r, legacy || r === 1);
+const legacyShiro = rom => SIX_PL3 && SHIRO_SITES.every(([at, r]) =>
+  hex(rom, at, 4) === hex(shiroHook(at, r, true), 0, 4) && hex(rom, at + 4, 4) === '00bf00bf');
+function sixSceneUpdateNeeded(rom) {
+  if (leafOld(rom).length) return true;   // SIX_PL3: egg hunt picture hooks of test11..29
+  const info = sixInfo(rom);
+  return SIX_PL2 && info?.kind === 'gen3' && info.version === SIX_VERSION &&
+    (nativeWeather(rom) || legacyShiro(rom) || (info.scene && nativeShiro(rom)) || (!(u32(rom, SIX_OFF + 32) & EGG_CUTSCENE.bit) && extraCan(rom, 'gen3', EGG_CUTSCENE)));
+}
+function sixWeatherUpdate(rom, blob) {
+  if (!nativeWeather(rom)) return rom;
+  const code = blob.subarray(WEATHER_ENTRY, WEATHER_END);
+  const at = SIX_OFF + WEATHER_ENTRY, target = rom.subarray(at, SIX_OFF + WEATHER_END);
+  if (!code.some(Boolean) || (!target.every((byte, i) => byte === code[i]) && !target.every(byte => byte === 0 || byte === 0xFF))) return rom;
+  const out = new Uint8Array(rom);
+  out.set(code, at);
+  out.set(weatherHook(), WEATHER_SITE);
+  return out;
+}
+function sceneTable(rom) {
+  const [site, , original] = KINDS.gen3.sites.find(x => x[3] === 'scene');
+  const ret = (XIP(0x11000 + site) + 4) | 1;
+  for (let at = SIX_OFF + T_SITES; at + 12 <= SIX_OFF + T_MORE && u32(rom, at); at += 12) {
+    if (u32(rom, at) !== ret || u32(rom, at + 4) !== original) continue;
+    const table = SIX_OFF + u32(rom, at + 8) - SIX_XIP;
+    if (table >= SIX_OFF + T_MORE && table + 30 <= SIX_OFF + EGG_CUTSCENE.at) return table;
+  }
+  throw new Error('six-field scene table is damaged');
+}
+function sixShiroUpdate(rom, blob) {
+  let resume = null;
+  if (SIX_PL3) {
+    resume = blob.subarray(SHIRO_RESUME, SHIRO_RESUME + 4);
+    const expected = branch(SIX_XIP + SHIRO_RESUME, XIP(SHIRO_SITES.at(-1)[0] + 8), false);
+    if (!expected.every((byte, i) => byte === resume[i])) return rom;
+    if (legacyShiro(rom)) {   // installed by test23..29: new code, resume, plain branch at the r0 site
+      const out = new Uint8Array(rom), [at, r] = SHIRO_SITES.at(-1);
+      out.set(blob.subarray(SHIRO_CODE, SHIRO_ROWS), SIX_OFF + SHIRO_CODE);
+      out.set(resume, SIX_OFF + SHIRO_RESUME);
+      out.set(shiroHook(at, r), at);
+      return out;
+    }
+  }
+  if (!sixInfo(rom).scene || !nativeShiro(rom)) return rom;
+  const code = blob.subarray(SHIRO_CODE, SHIRO_ROWS), area = rom.subarray(SIX_OFF + SHIRO_CODE, SIX_OFF + SHIRO_END);
+  if (!code.some(Boolean) || !area.every((byte, i) => byte === code[i] || byte === 0 || byte === 0xFF)) return rom;
+  const walk = sceneTable(rom), ctx = C.openRom(rom), tabs = dpSplit(ctx.files[0]);
+  const native = rows(rom, SHIRO_TABLE, 4, 3, {}), ix = words(tabs[4]), data = words(tabs[5]);
+  const alt = [];
+  for (let field = 0; field < 3; field++) {
+    const at = walk + 10 * field, ground = u16(rom, at + 2);
+    const character = u16(rom, at + 4), landmark = u16(rom, at + 6);
+    const template = native[4 * field + 2];
+    const composite = data.slice(ix[template], ix[template + 1]);
+    if (composite.length !== 4 || composite[0] !== 0x1007 || [ground, character, landmark].some(id => id >= ctx.entries.length))
+      throw new Error('invalid six-field Shirotamas art');
+    composite[3] = character;
+    alt.push(native[4 * field], ground, ix.length, landmark);
+    ix.push(data.length);
+    data.push(...composite);
+  }
+  if (data.length > 0xFFFF) throw new Error('composite table full');
+  tabs[4] = toBytes(ix); tabs[5] = toBytes(data);
+  const out = C.buildRom(ctx, new Map(), dpJoin(tabs)).rom;
+  out.set(code, SIX_OFF + SHIRO_CODE);
+  if (resume) out.set(resume, SIX_OFF + SHIRO_RESUME);
+  out.set(toBytes(alt), SIX_OFF + SHIRO_ROWS);
+  for (const [at, r] of SHIRO_SITES) {
+    out.set(shiroHook(at, r), at);
+    w16(out, at + 4, 0xBF00);
+    w16(out, at + 6, 0xBF00);
+  }
+  return sixFix(out);
+}
+function sixSceneUpdate(rom, blob) {
+  rom = leafFix(rom);
+  if (!blob || !sixSceneUpdateNeeded(rom)) return rom;
+  // Older six-field helpers can have the quest and egg animation tables but
+  // still read the original three pictures in the final cutscene.
+  rom = extraAdd(rom, EGG_CUTSCENE);
+  return sixShiroUpdate(sixWeatherUpdate(rom, blob), blob);
+}
+/* 1.7.7 SIX_PL2: Matching Meals shows the result animations of Land, Water and Sky (needs the Land ROM once) */
+function sixMatchingResultNeeded(rom) {
+  const info = sixInfo(rom);
+  return SIX_PL2 && info?.kind === 'gen3' && info.version === SIX_VERSION && info.allLabGames && !(u32(rom, SIX_OFF + 32) & MATCHING_RESULT_FLAG);
+}
+/* SIX_PL3 (ParaLab 0.2.190): command 28 of the result scripts picks an actor from the edition's actor table, whose
+ * Land numbers differ from Tropical/Glacier: mapped on import. A ROM with the results of test23..29 gets its installed
+ * scripts again with the mapping (no Land ROM needed). Our bit 0x10000 (ParaLab 0x4000 = our shop level bit). */
+const MATCHING_ACTOR_FLAG = 0x10000;
+const MATCHING_ACTORS = new Map([[0x24, 0x40], [0x34, 0x50], [0x44, 0x60]]);
+const matchingActor = (op, value) => op === 28 ? MATCHING_ACTORS.get(value) ?? value : value;
+function sixMatchingActorNeeded(rom) {
+  const info = sixInfo(rom), flags = u32(rom, SIX_OFF + 32);
+  return SIX_PL3 && info?.kind === 'gen3' && info.version === SIX_VERSION && info.allLabGames &&
+    !!(flags & MATCHING_RESULT_FLAG) && !(flags & MATCHING_ACTOR_FLAG);
+}
+function sixMatchingResultUpdate(rom, land) {
+  const installed = sixMatchingActorNeeded(rom);
+  if (!installed && (!land || !sixMatchingResultNeeded(rom))) return rom;
+  if (!installed && !sixSource(land)) throw new Error('Matching Meals needs a Land, Water or Sky ROM');
+  const list = u32(rom, SIX_OFF + P_GM) - 0x60000000, end = sixInfo(rom).gamesRest;
+  if (list < B_OFF || list >= end || end >= B_END) throw new Error('invalid Lab game lookup');
+  const sites = new Map();
+  for (let at = list; at + 20 <= end && u32(rom, at); at += 20) sites.set(u32(rom, at), at);
+  if (!MATCHING_RESULT.every(([xip]) => sites.has((xip + 4) | 1))) throw new Error('Matching Meals lookup is missing');
+  const dst = C.openRom(rom), src = installed ? dst : C.openRom(land), entries = dst.entries.slice();
+  const tables = dpSplit(dst.files[0]);
+  const assets = translator({ tabs: dpSplit(src.files[0]), entries: installed ? entries : src.entries }, tables, entries, true,
+    SIX_PL3 ? matchingActor : undefined);
+  const ids = MATCHING_RESULT.map(([xip, id]) => assets.res('s', installed ? u32(rom, sites.get((xip + 4) | 1) + 8) : id));
+  assets.done();
+  const out = C.buildRom({ ...dst, entries }, new Map(), dpJoin(tables)).rom;
+  MATCHING_RESULT.forEach(([xip], i) => {
+    const at = sites.get((xip + 4) | 1);
+    w32(out, at + 8, ids[i]);
+    w32(out, at + 12, ids[i]);
+  });
+  w32(out, SIX_OFF + 32, u32(out, SIX_OFF + 32) | MATCHING_RESULT_FLAG | (SIX_PL3 ? MATCHING_ACTOR_FLAG : 0));
+  return sixFix(out);
 }
 /* DNA per field: can this ROM (with six fields of version 7 or new) get it? */
 function dnaCan(rom, K) {
   const D = K && K.dna, fo = (x) => x - 0x10000000 + 0x11000;
   if (!SIX_DNA || !D) return false;
-  return dnaSites(D).every(([x, h]) => hex(rom, fo(x), h.length / 2) === h);
+  return dnaSites(K).every(([x, h]) => hex(rom, fo(x), h.length / 2) === h);
 }
 /* the firmware places of the DNA part (with the food places when on) */
-function dnaSites(D) { return SIX_FOOD && D.food ? D.sites.concat(D.food.sites) : D.sites; }
+function dnaSites(K) { const D = K.dna, food = D.food || K.food; return SIX_FOOD && food ? D.sites.concat(food.sites) : D.sites; }
 /* An old DNA part without the food places: put the DNA part in again (the saved values stay).
  * Jade Forest (no DNA part): the food part alone. */
 function sixFood(rom, blob) {
   const info = sixInfo(rom), K = info && KINDS[info.kind], fo = (x) => x - 0x10000000 + 0x11000;
   if (!SIX_FOOD || !info || info.version < 7 || !K || !blob || blob.length <= P_DNA_FN + 4 * 11 || u32(blob, P_DNA_FN + 4 * 11) === 0) return rom;
-  const F = K.dna ? K.dna.food : K.food;
+  const F = (K.dna && K.dna.food) || K.food;
   if (!F || !F.sites.every(([x, h]) => hex(rom, fo(x), h.length / 2) === h)) return rom;
   const out = new Uint8Array(rom);
-  if (K.dna) { if (!info.dna) return rom; dnaStrip(out, K, info); dnaInstall(out, K, blob, info.fieldMenu); }
-  else if (!info.dna) foodInstall(out, K, blob);
+  if (info.dna) { dnaStrip(out, K, info); dnaInstall(out, K, blob, info.fieldMenu); }
+  else if (K.food && !K.dna) foodInstall(out, K, blob);
+  else if (K.food && K.dna && info.food) return rom;   // Jade: the food part stays until the DNA part comes (sixDna)
+  else return rom;
   return out;
 }
 /* Food part alone (Jade Forest): the code of the DNA part, only the values the food code reads. */
 function foodInstall(out, K, blob) {
   const F = K.food, page = out.subarray(SIX_OFF, SIX_OFF + 0x1000);
-  page.fill(0xFF, P_DNA, DNA_END); page.set(blob.subarray(P_DNA), P_DNA); page.fill(0, P_DNA, P_DNA + 0x40);
+  page.fill(0xFF, P_DNA, DNA_END); page.set(blob.subarray(P_DNA, P_CLEAN), P_DNA); page.fill(0, P_DNA, P_DNA + 0x40);
   w32(page, P_DNA, F.ram); w16(page, P_DNA + 6, F.field); page[P_DNA + 15] = F.slots;
   w16(page, P_DNA + 0x34, F.hist); F.kinds.forEach((v, i) => { page[P_DNA + 0x36 + i] = v; });
   w32(page, 32, u32(page, 32) | 64);
@@ -856,15 +1377,15 @@ function dnaInstall(out, K, blob, fieldMenu) {
   const D = K.dna, fo = (x) => x - 0x10000000 + 0x11000;
   if (!blob || blob.length <= P_DNA_FN) throw new Error('six fields program missing');
   const page = out.subarray(SIX_OFF, SIX_OFF + 0x1000);
-  page.fill(0xFF, P_DNA, DNA_END); page.set(blob.subarray(P_DNA), P_DNA);
+  page.fill(0xFF, P_DNA, DNA_END); page.set(blob.subarray(P_DNA, P_CLEAN), P_DNA);
   w32(page, P_DNA, D.base); w16(page, P_DNA + 4, D.cnt); w16(page, P_DNA + 6, D.field); w16(page, P_DNA + 8, D.stash); w16(page, P_DNA + 10, D.mark);
   w16(page, P_DNA + 12, D.bits); page[P_DNA + 14] = D.mask; page[P_DNA + 15] = D.slots;
   page.fill(0, P_DNA + 0x10, P_DNA + 0x28); D.regions.forEach(([o, n], i) => { w16(page, P_DNA + 0x10 + 4 * i, o); w16(page, P_DNA + 0x12 + 4 * i, n); });
   D.icons.forEach((v, i) => w16(page, P_DNA + 0x28 + 2 * i, v));
-  if (SIX_FOOD && D.food) { w16(page, P_DNA + 0x34, D.food.hist); D.food.kinds.forEach((v, i) => { page[P_DNA + 0x36 + i] = v; }); }
+  { const food = D.food || K.food; if (SIX_FOOD && food) { w16(page, P_DNA + 0x34, food.hist); food.kinds.forEach((v, i) => { page[P_DNA + 0x36 + i] = v; }); } }
   w32(page, 32, u32(page, 32) | 8);
   const fn = (k) => u32(page, P_DNA_FN + 4 * k) & ~1;
-  sitesPut(out, dnaSites(D), fn);
+  sitesPut(out, dnaSites(K), fn);
   out.set(branch(XIP(0x11000 + K.child.at), fn(DNA_CHILD), true), 0x11000 + K.child.at);
   if (fieldMenu) out.set(branch(0x10000000 + K.fm.set, fn(DNA_FSET), true), 0x11000 + K.fm.set);
 }
@@ -872,11 +1393,27 @@ function dnaInstall(out, K, blob, fieldMenu) {
 function dnaStrip(out, K, info) {
   const D = K.dna, fo = (x) => x - 0x10000000 + 0x11000, page = out.subarray(SIX_OFF, SIX_OFF + 0x1000);
   if (!D) return;
-  for (const [x, h] of D.food ? D.sites.concat(D.food.sites) : D.sites) for (let k = 0; k < h.length / 2; k++) out[fo(x) + k] = parseInt(h.substr(2 * k, 2), 16);
+  for (const [x, h] of dnaSites(K)) for (let k = 0; k < h.length / 2; k++) out[fo(x) + k] = parseInt(h.substr(2 * k, 2), 16);
   const fn = (k) => u32(page, P_FN + 4 * k) & ~1;
   out.set(branch(XIP(0x11000 + K.child.at), fn(FN_CHILD), true), 0x11000 + K.child.at);
   if (info.fieldMenu) out.set(branch(0x10000000 + K.fm.set, u32(page, P_FM_FN + 8) & ~1, true), 0x11000 + K.fm.set);
-  w32(page, 32, u32(page, 32) & ~8); page.fill(0xFF, P_DNA, DNA_END);
+  if ((u32(page, 32) & CLEAN_FLAG) && hex(out, CLEAN_SITES[0][0], 4) !== CLEAN_SITES[0][1]) {
+    for (const [at, orig] of CLEAN_SITES) out.set(bookBytes(orig), at);
+    page.fill(0, P_CLEAN_LIST, CLEAN_LIST_END);
+  }
+  const toy = sixToyHooks(page);
+  if (toy && toy.every(([at, bytes]) => hex(out, at, 4) === hex(bytes, 0, 4))) {
+    const arrows = sixToyHooks(page, TOY_ARROW_SITES);   // SIX_PL3 parts come out whenever they are there
+    if (arrows?.every(([at, bytes]) => hex(out, at, 4) === hex(bytes, 0, 4))) for (const [at, original] of TOY_ARROW_SITES) out.set(bookBytes(original), at);
+    for (const [at, orig] of TOY_SITES) out.set(bookBytes(orig), at);
+    page.fill(0, TOY_ENTRIES, TOY_ENTRIES_END);
+    page.fill(0, TOY_CODE, P_DNA);
+    if (TOY_FIELD_BIT_SITES.every(([at]) => hex(out, at, 4) === hex(toyFieldBitHook(at), 0, 4))) {
+      for (const [at, original] of TOY_FIELD_BIT_SITES) out.set(bookBytes(original), at);
+      page.fill(0, TOY_FIELD_BIT, TOY_FIELD_BIT_END);
+    }
+  }
+  w32(page, 32, (u32(page, 32) & ~(8 | CLEAN_FLAG)) | (info.scene ? SCENE_LAND : 0)); page.fill(0xFF, P_DNA, DNA_END);
 }
 /**
  * DNA per field on or off for a ROM that has six fields already (no Land ROM needed). Returns the ROM
@@ -884,14 +1421,22 @@ function dnaStrip(out, K, info) {
  */
 function sixDna(rom, blob, on) {
   const info = sixInfo(rom);
-  if (info && info.version >= 7 && on && (info.dna || !KINDS[info.kind].dna)) return sixFood(rom, blob);
+  if (info && info.version >= 7 && on && (info.dna || !KINDS[info.kind].dna)) return sixFieldsUpdate(sixFood(rom, blob), blob);
   if (info && info.food && !on) { const o = new Uint8Array(rom); foodStrip(o, KINDS[info.kind]); return o; }
   if (!info || info.version < 7 || !!info.dna === !!on) return rom;
   const K = KINDS[info.kind], out = new Uint8Array(rom);
-  if (!on) { dnaStrip(out, K, info); return out; }
-  if (!SIX_DNA || !K.dna || !blob || u32(blob, P_DNA_FN) === 0 || !dnaCan(rom, K)) return rom;
+  if (!on) {
+    dnaStrip(out, K, info);
+    if ((info.kind === 'gen3' || SIX_JADE_DNA) && info.fieldMenu &&
+        hex(out, ADULT_FIELDS_AT, ADULT_FIELDS_NEW.length / 2) === ADULT_FIELDS_NEW) {
+      out.set(bookBytes(ADULT_FIELDS_OLD), ADULT_FIELDS_AT);
+    }
+    return out;
+  }
+  if (SIX_JADE_DNA && info.food && K.food && K.dna) foodStrip(out, K);   // Jade: the food part alone makes room for the DNA part
+  if (!SIX_DNA || !K.dna || !blob || u32(blob, P_DNA_FN) === 0 || !dnaCan(out, K)) return rom;
   dnaInstall(out, K, blob, info.fieldMenu);
-  return out;
+  return sixFieldsUpdate(out, blob);
 }
 /** Can this ROM get DNA per field? */
 function sixDnaCan(rom) { const i = sixInfo(rom), k = i ? i.kind : kindOf(rom); return SIX_DNA && !!k && !!KINDS[k].dna; }
@@ -908,13 +1453,21 @@ function rows(rom, addr, n, nrows, repl) {
  */
 function sixApply(rom, land, blob, opts = {}) {
   const planet = opts.planet !== false;
-  const have = sixInfo(rom);
+  let have = sixInfo(rom);
   let fieldMenu = opts.fieldMenu !== false;
   const wantGames = SIX_GAMES && opts.games !== false && kindOf(rom) === 'gen3';
   const wantDna = SIX_DNA && opts.dna !== false && !!(KINDS[have ? have.kind : kindOf(rom)] || {}).dna;
   const wantFood = SIX_FOOD && opts.dna !== false;
 
-  if (have && have.version >= SIX_VERSION && !sixStale(have) && have.planet === planet && have.fieldMenu === fieldMenu && have.games === wantGames) { let r = sixDna(rom, blob, wantDna); if (wantFood) r = sixFood(r, blob); return sixHunt(r); }
+  if (sixStale(have) && have.version === SIX_VERSION && land && have.planet === planet &&
+      have.fieldMenu === fieldMenu && have.games === wantGames) return sixMatchingResultUpdate(sixSceneUpdate(sixShopUpdate(sixLabGamesUpdate(sixHuntBgLand(sixWalkingUpdate(rom, land), land), blob)), blob), land);
+  if (have && have.version >= SIX_VERSION && have.planet === planet && have.fieldMenu === fieldMenu && have.games === wantGames) {
+    let upgraded = sixDna(rom, blob, wantDna);
+    if (wantFood) upgraded = sixFood(upgraded, blob);
+    if (land) upgraded = sixHuntBgLand(upgraded, land);
+    upgraded = sixFieldsUpdate(sixHunt(upgraded), blob);
+    return sixMatchingResultUpdate(sixSceneUpdate(sixShopUpdate(sixLabGamesUpdate(upgraded, blob)), blob), land);
+  }
   if (have) rom = sixStrip(rom);
   const kind = kindOf(rom);
   if (kind && fieldMenu && !fmCan(rom, KINDS[kind])) fieldMenu = false;
@@ -934,11 +1487,12 @@ function sixApply(rom, land, blob, opts = {}) {
     // planet: Sky stages in the Water row (the field slot of Sky)
     alt.plTab = rows(rom, 0x1008CBD0, 11, 3, { 1: SKY_PLANET });
     alt.pl0 = rows(rom, 0x100811DA, 11, 1, {}); alt.pl1 = SKY_PLANET; alt.pl2 = rows(rom, 0x100811F0, 11, 1, {});
-    for (const X of EXTRAS) if (X.on() && opts[X.name] !== false && extraCan(rom, 'jade', X)) alt[X.name] = X.tab(rom, 'jade');
+    for (const X of EXTRAS) if (X.on() && opts[X.name] !== false && extraCan(rom, 'jade', X)) { const v = X.tab(rom, 'jade'); if (v) alt[X.name] = v; }
     const outJ = install(new Uint8Array(rom), 'jade', blob, alt, [0, 0, 0], planet, fieldMenu);
+    if (fieldMenu) outJ.set(bookBytes(ADULT_FIELDS_OLD), ADULT_FIELDS_AT);
     if (dnaOk) dnaInstall(outJ, KINDS.jade, blob, fieldMenu);
     else if (wantFood) return sixFood(outJ, blob);
-    return outJ;
+    return SIX_JADE_DNA ? sixFieldsUpdate(outJ, blob) : outJ;
   }
   if (!sixSource(land)) throw new Error('the second ROM must be a Land, Water or Sky ROM');
   const trop = rom;
@@ -1003,9 +1557,10 @@ function sixApply(rom, land, blob, opts = {}) {
   const eggPic = [0, 1, 2].map((fi) => { const p = firstPic(LAND_EGG + fi); if (p < 0) throw new Error('unexpected Land picture ' + (LAND_EGG + fi)); return imp.sprite(p); });
   const scene = [], wagon = [], tw = rows(trop, 0x10095778, 4, 3, {});
   for (let fi = 0; fi < 3; fi++) {
-    LAND_SCENE.forEach((c, k) => scene.push(SCENE_LAND && k > 0 ? imp.sprite(c + fi) : imp.anim(c + fi)));
+    LAND_SCENE.forEach((c, k) => scene.push(k > 0 ? imp.sprite(c + fi) : imp.anim(c + fi)));
     wagon.push(imp.anim(LAND_WAGON[0] + fi), imp.anim(LAND_WAGON[1] + fi), tw[4 * fi + 2], tw[4 * fi + 3]);
   }
+  const huntBg = SIX_HUNTBG ? landHuntBg(land, imp) : null;
   imp.done();
   // lab games per start field: Land pictures go in with the rest, the site list after the rain cells
   let games = null;
@@ -1024,16 +1579,44 @@ function sixApply(rom, land, blob, opts = {}) {
   alt.plTab = []; for (let i = 0; i < 33; i++) alt.plTab.push(lw(lfw(LAND_PLANET) + 2 * i));
   if (alt.plTab[0] !== 2 || alt.plTab[11] !== 2 || alt.plTab[22] !== 2) throw new Error('unexpected Land planet table');
   alt.pl0 = alt.plTab.slice(0, 11); alt.pl1 = alt.plTab.slice(11, 22); alt.pl2 = alt.plTab.slice(22, 33);
-  for (const X of EXTRAS) if (X.on() && opts[X.name] !== false && extraCan(trop, 'gen3', X)) alt[X.name] = X.tab(trop, 'gen3');
+  for (const X of EXTRAS) if (X.on() && opts[X.name] !== false && extraCan(trop, 'gen3', X)) { const v = X.tab(trop, 'gen3', { huntBg }); if (v) alt[X.name] = v; }
   install(out, 'gen3', blob, alt, [nspr0, ncomp0, nanim0], planet, fieldMenu, games);
   if (dnaOk) dnaInstall(out, KINDS.gen3, blob, fieldMenu);
+  else if (fieldMenu) out.set(bookBytes(ADULT_FIELDS_OLD), ADULT_FIELDS_AT);
   // region B: rain cells
   for (let i = B_OFF; i < B_END; i++) if (trop[i] !== 0xFF) throw new Error('area 0xF00000 is in use');
   const bh = new Uint8Array(bHead); w32(bh, 0, B_MAGIC); w32(bh, 4, bList.length);
   bList.forEach((x, k) => { const o = 8 + k * 260; w32(bh, o, x.id); x.rel.forEach((r, t) => w32(bh, o + 4 + 4 * t, r < 0 ? 0xFFFFFFFF : r)); });
   out.set(bh, B_OFF); out.set(concat(bData), B_OFF + bHead);
   if (games) out.set(games.bytes, gBase);
-  return sixFix(out);
+  if (!SIX_PL2) return sixFix(sixShopUpdate(sixFieldsUpdate(out, blob)));
+  const upgraded = sixSceneUpdate(sixShopUpdate(sixLabGamesUpdate(sixFieldsUpdate(out, blob), blob)), blob);
+  return sixFix(sixMatchingResultUpdate(upgraded, land));
+}
+/** Fix the walking picture indices without rebuilding the other six-field imports. */
+function sixWalkingUpdate(rom, land) {
+  const info = sixInfo(rom);
+  if (!sixStale(info)) return rom;
+  if (info.version !== SIX_VERSION || !sixSource(land)) throw new Error('the WALKING update needs a Land, Water or Sky ROM');
+  const [site, , originalTable] = KINDS.gen3.sites.find(x => x[3] === 'scene');
+  const ret = (XIP(0x11000 + site) + 4) | 1;
+  let table = 0;
+  for (let at = SIX_OFF + T_SITES; at + 12 <= SIX_OFF + T_MORE && u32(rom, at); at += 12) {
+    if (u32(rom, at) === ret && u32(rom, at + 4) === originalTable)
+      table = SIX_OFF + u32(rom, at + 8) - SIX_XIP;
+  }
+  if (table < SIX_OFF + T_MORE || table + 30 > SIX_OFF + 0x800)
+    throw new Error('six-field scene table is damaged');
+  const dst = C.openRom(rom), src = C.openRom(land), entries = dst.entries.slice();
+  const imp = importer({ tabs: dpSplit(src.files[0]), entries: src.entries },
+    { tabs: dpSplit(dst.files[0]), entries: dst.entries }, entries);
+  const out = new Uint8Array(rom);
+  for (let field = 0; field < 3; field++) for (let col = 1; col < 5; col++)
+    w16(out, table + 2 * (5 * field + col), imp.sprite(LAND_SCENE[col] + field));
+  // The imported sprites are appended so existing characters and scripts keep their indices.
+  const built = C.buildRom({ ...dst, rom: out, entries }, new Map()).rom;
+  w32(built, SIX_OFF + 32, u32(built, SIX_OFF + 32) | SCENE_LAND);
+  return sixFix(built);
 }
 /** Points the rain pictures at their cells in region B again (call after every archive rebuild). */
 function sixFix(rom) {
@@ -1051,6 +1634,276 @@ function sixFix(rom) {
 const SIX_B64 = '__SIX_B64__';
 function embedded() { return SIX_B64.startsWith('__') ? null : b64(SIX_B64); }
 
-root.ParamixSix = { sixStale, VERSION: SIX_VERSION, DNA: SIX_DNA, HUNT: SIX_HUNT, sixHunt, sixDna, sixDnaCan, sixApply, sixStrip, sixFix, sixCan, sixSource, sixInfo, sixNeedsSource, kindOf, embedded, FLAG_OFF, SIX_OFF, packGroup, reduceOne, mapCells };
+/* The native three-row Tama File selector can browse multiple banks without changing
+ * the number of scene objects. Only install where the three extra fields and
+ * their character data can be verified. Flash offsets are for Tropical/Glacier.
+ */
+const BOOK_B64 = '__BOOK_B64__', BOOK_AT = 0x300, BOOK_MAGIC = 0x36304b42;
+const BOOK_VERSION = 3;
+const BOOK_NEON_COUNTS = [24, 38, 24];
+const BOOK_NEON_NAMES = ['COSMIC PLANET', 'NEW TAMAGOTCHI PLANET', 'TAMAGOTCHI PLANET'];
+const BOOK_LAND_SPRITES = [144, 183, 145, 184, 146, 185];
+const BOOK_SITES = [
+  [0x166d4, '80b586b0', 'jump', 0],
+  [0x16630, '80b586b0', 'jump', 1],
+  [0x1680c, '80b586b0', 'jump', 2],
+  [0x16778, '80b586b0', 'jump', 3],
+  [0x292d8, '84b0adf80c00', 'jump', 4],
+  [0x6fee4, 'a4f776fd', 'call', 5],
+  [0x6e18a, '01f23621', 'call', 6],
+  [0x90bcc, '45f25652c5f2555280fb023202ebd27202eb4202801a', 'call', 7],
+  [0x90c08, '42f6b850c1f20900', 'r0', 8],
+  [0x90ca6, '42f6b850c1f20900', 'r0', 8],
+  [0x6e33c, '0068806a', 'call', 9],
+  [0x6e340, 'd0f82801', 'to', 0x6e396],
+  [0x90bf4, 'a4f794f9', 'call', 10],
+  [0x90c92, 'a4f745f9', 'call', 10],
+  [0x6d3ba, '43f2aa41c1f20901', 'r1', 11],
+  [0x6d4e2, 'd0f8cc04', 'call', 12],
+  [0x6d4e6, '0f9040b1', 'to', 0x6d56a],
+  [0x90c72, '0220', 'hex', '0520'], // wrap backward to field 5
+  [0x6e1d4, '2020', 'hex', '82e0'], // bank-aware refresh replaces the native scan
+  [0x70160, '06d0', 'hex', '06e0'], // all six areas can now show their special character
+  [0x16b88, '40f2ec40', 'hex', '40f2f040'], // allocate a pointer for the page arrow
+];
+const LEGACY_BOOKS = {
+  gen1: { code: '__BOOK_GEN1_B64__', fields: [1, 2, 3], sites: [
+    [0x155e4, '80b584b0', 'jump', 0],
+    [0x15570, '80b584b0', 'jump', 1],
+    [0x156f4, '80b584b0', 'jump', 2],
+    [0x15658, '80b584b0', 'jump', 3],
+    [0x628f6, '01f22321', 'call', 6],
+    [0x7e4a8, '45f25652c5f2555280fb023202ebd27202eb4202801a', 'call', 7],
+    [0x7e4e4, '4af2bc70c1f20700', 'r0', 8],
+    [0x7e582, '4af2bc70c1f20700', 'r0', 8],
+    [0x62aa2, '0068806a', 'call', 9],
+    [0x62aa6, 'd0f82801', 'to', 0x62afc],
+    [0x7e4d0, 'b1f72aff', 'call', 10],
+    [0x7e56e, 'b1f7dbfe', 'call', 10],
+    [0x61a9e, '4af29c21c1f20701', 'r1', 11],
+    [0x61c4a, 'd0f8ec02', 'call', 12],
+    [0x61c4e, '0f9040b1', 'to', 0x61cd2],
+    [0x7e54e, '0220', 'hex', '0520'],
+    [0x62940, '1320', 'hex', '7fe0'],
+    [0x64876, '06d0', 'hex', '06e0'],
+    [0x15a78, '4ff44370', 'movw', 0x310],
+    [0x645c8, '13201190', 'jump', 14],
+  ] },
+  jade: { code: '__BOOK_JADE_B64__', fields: [1, 2, 4], sites: [
+    [0x156d0, '80b586b0', 'jump', 0],
+    [0x1562c, '80b586b0', 'jump', 1],
+    [0x15808, '80b586b0', 'jump', 2],
+    [0x15774, '80b586b0', 'jump', 3],
+    [0x65bc2, '01f22521', 'call', 6],
+    [0x82374, '45f25652c5f2555280fb023202ebd27202eb4202801a', 'call', 7],
+    [0x823b0, '4ff65810c1f20700', 'r0', 8],
+    [0x8244e, '4ff65810c1f20700', 'r0', 8],
+    [0x65d74, '0068806a', 'call', 9],
+    [0x65d78, 'd0f82801', 'to', 0x65dce],
+    [0x8239c, 'aff766f9', 'call', 10],
+    [0x8243a, 'aff717f9', 'call', 10],
+    [0x64df2, '4ff63071c1f20701', 'r1', 11],
+    [0x64f1a, 'd0f87c03', 'call', 12],
+    [0x64f1e, '0f9040b1', 'to', 0x64fa2],
+    [0x8241a, '0220', 'hex', '0520'],
+    [0x65c0c, '1820', 'hex', '82e0'],
+    [0x67b98, '06d0', 'hex', '06e0'],
+    [0x15b84, '4ff46770', 'movw', 0x3a0],
+    [0x678e4, '18201190', 'jump', 14],
+  ] },
+};
+const LEGACY_BOOK_VERSION = 4;
+/* 1.7.7 BOOK_JADE_SKY (from ParaLab 0.2.64): Jade Forest with Sky gets a Sky page in its Tama File (book-jade.bin version 5,
+ * the backward wrap goes through the helper, its count of regions). */
+const BOOK_JADE_SKY = true, JADE_BOOK_VERSION = 5;
+function legacyBookSites(legacy, version) {
+  return version !== JADE_BOOK_VERSION ? legacy.sites : legacy.sites.map((site) => site[0] === 0x8241A ? [site[0], '0220adf82e00', 'call', 19] : site);
+}
+function legacyBookKind(rom) {
+  const id = C.editionIdOf(rom);
+  if (id >= 1 && id <= 3) return 'gen1';
+  if (id === 4) return 'jade';
+  return null;
+}
+const bookBytes = (s) => Uint8Array.from(s.match(/../g), (x) => parseInt(x, 16));
+function bookSites(version) {
+  if (version === 1) return BOOK_SITES.slice(0, -1);
+  if (version === 2) return BOOK_SITES;
+  return BOOK_SITES.map((site) => site[0] === 0x90c72 ? [site[0], site[1], 'hex', '0820'] : site)
+    .concat([[0x6feac, '20201190', 'jump', 14]]);
+}
+
+function bookReplacement(page, at, site) {
+  const [off, orig, type, key] = site;
+  if (type === 'hex') return bookBytes(key);
+  if (type === 'movw') return movEnc(0, key);
+  if (type === 'to') return branch(XIP(off), XIP(key), false);
+  const target = XIP(at) + u32(page, 8 + 4 * key);
+  if (type === 'r0' || type === 'r1') return movPairBytes(type === 'r0' ? 0 : 1, target);
+  const bytes = new Uint8Array(orig.length / 2);
+  bytes.set(branch(XIP(off), target, type === 'call'));
+  for (let i = 4; i < bytes.length; i += 2) w16(bytes, i, 0xbf00);
+  return bytes;
+}
+
+function bookPlanetNames(english) {
+  const n = u16(english, 0), first = u16(english, 2);
+  if (first !== n + 2 || u16(english, 2 * (n + 1)) * 2 !== english.length) return [];
+  const glyphs = BOOK_NEON_NAMES.map((name) => Array.from(name, (letter) => C.TXT_ENC[letter]));
+  const matches = (id, codes) => {
+    const at = 2 * u16(english, 2 * (id + 1)), end = 2 * u16(english, 2 * (id + 2));
+    return at >= first * 2 && end === at + 2 * (codes.length + 1) && u16(english, end - 2) === 0 &&
+      codes.every((code, k) => u16(english, at + 2 * k) === code);
+  };
+  for (let id = 0; id + glyphs.length <= n; id++) {
+    if (glyphs.every((codes, k) => matches(id + k, codes))) return glyphs.map((_, k) => id + k);
+  }
+  return [];
+}
+
+function bookCharacters(rom) {
+  const info = sixInfo(rom);
+  const nt = root.ParamixNeonTransplant || null;
+  if (kindOf(rom) !== 'gen3') return null;
+  if (info) {
+    if (info.kind !== 'gen3' || info.version !== SIX_VERSION || info.flagOff !== FLAG_OFF ||
+        u32(rom, B_OFF) !== B_MAGIC || u32(rom, B_OFF + 4) !== 9) return null;
+    const pack = C.ASSET_BASE + u32(rom, C.ASSET_BASE + 36), data = B_OFF + 8 + 9 * 260;
+    const sprites = new Set();
+    for (let k = 0; k < 9; k++) {
+      const off = B_OFF + 8 + k * 260, id = u32(rom, off);
+      if (id < info.sprites || id > 4096 || sprites.has(id) || pack + id * 4 + 4 > rom.length) return null;
+      sprites.add(id);
+      const h = pack + u32(rom, pack + 4 * id), pix = h + u16(rom, h + 20);
+      if (h < pack || pix < h || pix + 64 * 8 > B_OFF) return null;
+      for (let t = 0; t < 64; t++) {
+        const rel = u32(rom, off + 4 + 4 * t);
+        const size = u32(rom, pix + t * 8 + 4);
+        if (rel !== 0xffffffff && (!size || size > B_END - data - rel)) return null;
+      }
+    }
+  } else if (!nt?.installed(rom)) return null;
+  const chars = C.charTable(C.arc2Files(rom, C.ASSET_BASE)[0]);
+  const added = [];
+  for (let field = 1; field <= 6; field++) {
+    const ids = chars.filter((c) => c.field === field && c.stage >= 3 && c.stage <= 5).map((c) => c.id).sort((a, b) => a - b);
+    if (ids.length !== 22 || new Set(ids).size !== 22) return null;
+    if (field <= 3) added.push(...ids);
+    else {
+      const ordinal = field === 4 ? 2 : field - 5, record = 0xaed4c + ordinal * 8;
+      const list = u32(rom, record) - XIP(0);
+      if (list < 0x11000 || list + 44 > 0x111000 || u32(rom, record + 4) !== ids.length ||
+          ids.some((id, i) => u16(rom, list + 2 * i) !== id)) return null;
+    }
+  }
+  if (new Set(added).size !== 66) return null;
+  const data = neonBookCharacters(rom, chars);
+  const landSprites = info ? BOOK_LAND_SPRITES : [];
+  if (!data) return info && !chars.some(c => c.field >= 7 && c.field <= 9) ? { ids: added, names: [], landSprites } : null;
+  const ids = added.concat(data.ids);
+  const neonSprites = nt?.profileSprites?.(rom) ?? [];
+  return new Set(ids).size === ids.length ? { ids, names: data.names, landSprites, neonSprites } : null;
+}
+
+function neonBookCharacters(rom, chars) {
+  const neon = BOOK_NEON_COUNTS.map((_, k) => chars.filter((c) =>
+    c.id > 1000 && c.id < 9000 && c.field === 7 + k && c.stage >= 3 && c.stage <= 5)
+    .map((c) => c.id).sort((a, b) => a - b));
+  if (neon.some((ids, k) => ids.length !== BOOK_NEON_COUNTS[k])) return null;
+  const ids = neon.flat();
+  if (new Set(ids).size !== ids.length) return null;
+  const texts = C.arc2Files(rom, C.ASSET_BASE)[2];
+  const english = C.arc2Files(texts, 0)[1];
+  const manifest = 0x107FE0, packed = u32(rom, manifest + 4);
+  const first = (packed & 0xFFFF) + 86;
+  const localized = u32(rom, manifest) === 0x314E5A4E && packed >>> 16 === 86 &&
+    u32(rom, manifest + 8) === (~packed >>> 0) && u32(rom, manifest + 16) === 0x31465A4E &&
+    first + 3 <= u16(english, 0);
+  const names = localized ? [first, first + 1, first + 2] : bookPlanetNames(english);
+  return names.length ? { ids, names } : null;
+}
+
+function legacyBookCharacters(rom, profile) {
+  const nt = root.ParamixNeonTransplant || null;
+  const imported = !!nt?.installed(rom), sky = BOOK_JADE_SKY && profile === LEGACY_BOOKS.jade && sixInfo(rom)?.kind === 'jade';
+  if (!imported && !sky) return null;
+  const chars = C.charTable(C.arc2Files(rom, C.ASSET_BASE)[0]);
+  const rosters = profile.fields.concat(sky ? [3] : []).map(field =>
+    chars.filter(c => c.field === field && c.stage >= 3 && c.stage <= 5 && c.id < 9000)
+      .map(c => c.id).sort((a, b) => a - b));
+  if (rosters.some(ids => ids.length !== 22 || new Set(ids).size !== 22)) return null;
+  const neon = imported ? neonBookCharacters(rom, chars) : { ids: [], names: [] };
+  return neon && { ...neon, rosters: rosters.slice(0, 3).flat(), sky: sky ? rosters[3] : [] };
+}
+
+/* Paramix: the stub page also holds the LOOK block (and in a start device the launch records): the Tama File helper
+ * takes the first free place from BOOK_AT on (16-byte steps), it runs from anywhere. */
+function bookFree(rom, stubOff, len) {
+  for (let at = stubOff + BOOK_AT; at + len <= stubOff + 0x1000; at += 16) if (rom.subarray(at, at + len).every((b) => b === 255)) return at;
+  return -1;
+}
+function bookFind(rom, stubOff) {
+  for (let at = stubOff + BOOK_AT; at + 8 <= stubOff + 0x1000; at += 16) if (u32(rom, at) === BOOK_MAGIC) return at;
+  return -1;
+}
+function sixBookApply(rom, stubOff) {
+  const kind = legacyBookKind(rom), legacy = LEGACY_BOOKS[kind];
+  let at;
+  let data;
+  try { data = legacy ? legacyBookCharacters(rom, legacy) : bookCharacters(rom); } catch (_) { return false; }
+  if (!data) return false;
+  const { ids, names, rosters, sky = [], landSprites = [], neonSprites = [] } = data;
+  const version = BOOK_JADE_SKY && kind === 'jade' ? JADE_BOOK_VERSION : legacy ? LEGACY_BOOK_VERSION : names.length ? BOOK_VERSION : 2;
+  const sites = legacy ? legacyBookSites(legacy, version) : bookSites(version);
+  if (sites.some(([off, orig]) => hex(rom, off, orig.length / 2) !== orig)) return false;
+  const code = legacy ? legacy.code : BOOK_B64;
+  const file = legacy ? 'book-' + kind : 'book';
+  const page = code.startsWith('__')
+    ? (typeof require === 'undefined' ? null : require('node:fs').readFileSync(__dirname + '/../six/' + file + '.bin'))
+    : b64(code);
+  if (!page) return false;
+  const idsAt = u32(page, 60), countAt = u32(page, 68), namesAt = u32(page, 72);
+  const spritesAt = u32(page, 8 + 4 * 11);
+  const rostersAt = legacy ? u32(page, 76) : 0;
+  const skyAt = version === JADE_BOOK_VERSION ? u32(page, 80) : 0;
+  if (u32(page, 0) !== BOOK_MAGIC || u32(page, 4) !== (legacy ? version : BOOK_VERSION) ||
+      idsAt + 2 * ids.length > page.length || countAt >= page.length ||
+      namesAt + 2 * names.length > page.length || (!legacy && spritesAt + 36 > page.length) ||
+      (legacy && rostersAt + 2 * rosters.length > page.length) ||
+      (sky.length && skyAt + 2 * sky.length > page.length) ||
+      (at = bookFree(rom, stubOff, page.length)) < 0) return false;
+  w32(page, 4, version);
+  page[countAt] = legacy ? (BOOK_JADE_SKY ? 3 + (names.length ? 3 : 0) + (sky.length ? 1 : 0) : 6) : names.length ? 9 : 6;
+  if (rosters) rosters.forEach((id, i) => w16(page, rostersAt + 2 * i, id));
+  if (sky.length) {
+    sky.forEach((id, i) => w16(page, skyAt + 2 * i, id));
+    const skySprites = spritesAt + 4 * (page[countAt] - 1);
+    w16(page, skySprites, 142); w16(page, skySprites + 2, 181);
+  }
+  ids.forEach((id, i) => w16(page, idsAt + 2 * i, id));
+  names.forEach((id, i) => w16(page, namesAt + 2 * i, id));
+  landSprites.forEach((id, i) => w16(page, spritesAt + 12 + 2 * i, id));
+  neonSprites.forEach((id, i) => w16(page, spritesAt + 24 + 2 * i, id));
+  rom.set(page, at);
+  sites.forEach((site) => rom.set(bookReplacement(page, at, site), site[0]));
+  return true;
+}
+
+function sixBookStrip(rom, stubOff) {
+  const at = bookFind(rom, stubOff);
+  if (at < 0) return;
+  const page = rom.subarray(at, stubOff + 0x1000);
+  const version = u32(page, 4);
+  const legacy = version === LEGACY_BOOK_VERSION || version === JADE_BOOK_VERSION ? LEGACY_BOOKS[legacyBookKind(rom)] : null;
+  const sites = legacy ? legacyBookSites(legacy, version) : bookSites(version);
+  if (version === JADE_BOOK_VERSION && legacy !== LEGACY_BOOKS.jade) throw new Error('the native Tama File patch has changed');
+  if ((!legacy && (version < 1 || version > BOOK_VERSION)) || sites.some((site) => {
+    const b = bookReplacement(page, at, site);
+    return hex(rom, site[0], b.length) !== hex(b, 0, b.length);
+  })) throw new Error('the native Tama File patch has changed');
+  sites.forEach(([off, orig]) => rom.set(bookBytes(orig), off));
+}
+
+root.ParamixSix = { SIX_PL2, SIX_PL3, sixMatchingActorNeeded, sixSceneUpdate, sixSceneUpdateNeeded, sixMatchingResultNeeded, sixMatchingResultUpdate, BOOK_JADE_SKY, sixHuntBgNeeded, sixHuntBgLand, HUNTBG: SIX_HUNTBG, sixStale, sixWalkingUpdate, VERSION: SIX_VERSION, DNA: SIX_DNA, HUNT: SIX_HUNT, sixHunt, sixLabGamesUpdate, sixLabGamesUpdateNeeded, sixFieldsUpdate, sixFieldsUpdateNeeded, sixShopUpdate, sixShopUpdateNeeded, sixDna, sixDnaCan, sixApply, sixStrip, sixFix, sixCan, sixSource, sixInfo, sixNeedsSource, sixBookApply, sixBookStrip, kindOf, embedded, FLAG_OFF, SIX_OFF, packGroup, reduceOne, mapCells };
 if (typeof module !== 'undefined') module.exports = root.ParamixSix;
 })(typeof window !== 'undefined' ? window : globalThis);

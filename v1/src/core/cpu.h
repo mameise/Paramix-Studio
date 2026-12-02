@@ -221,5 +221,8 @@ u32_t cpu_v1_save(u8_t *b);
 void cpu_v1_load(const u8_t *b);
 u4_t cpu_v1_peek(u12_t n);
 void cpu_v1_poke(u12_t n, u4_t v);
+#ifdef V1_K1_PULL
+void cpu_v1_k1(u4_t v);
+#endif
 
 #endif /* _CPU_H_ */

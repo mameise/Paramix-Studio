@@ -26,6 +26,48 @@ const FELD_MAGIC = 0x444C4546, SLOT_MAGIC = 0x544C5346, CAT_MAGIC = 0x54414350, 
 const PH_RING = 0x77777771, PH_APP = 0x1234ABCD, PH_FELD = 0x6789EF01, PH_AUTO = 0x66666661, PH_ORIG = [0x22222221, 0x33333331, 0x44444441, 0x55555551];
 const HOOK_OFF = [0x40, 0x46, 0x4C, 0x52];
 const F_FIELDS = 1, F_BAG = 2, F_TAMA = 4, F_SAVES = 8, F_LAUNCH = 16;
+/* 1.7.7 SIX_PL (ZW Cai): the game's Tama File browses all six regions (six.js sixBookApply, helper in the stub page) */
+const F_BOOK6 = 256, SIX_BOOK = true;
+/* 1.7.7 CARE_AUTO (by ZW Cai, ParaLab): automatic care. A hook on the game's care tick (feld/src/stub/paradise_care.S,
+ * paradise_care_game.c) lies in the stub page (16-byte steps, from the top, magic at +0x40); AUTO CARE in the TAMA
+ * menu switches it on in the settings block. Per edition: settings in RAM, save layout, tick (offset, words). */
+const CARE_EMB = true;   // 1.7.7 test17
+const CARE_AUTO = true, CARE_RECORD = 0x40, CARE_MAGIC = 0x45524143, CARE_OPTIONS_MAGIC = 0x32524143, CARE_AUTOPILOT_PATCH = 1;
+const CARE_PROFILES = {
+  gen1: { layout: 0, settings: 0x18000B9C, tick: [0x22800, 0xB0D0B580, 0x914E904F, 0xFE7BF067] },
+  jade: { layout: 1, settings: 0x18000B9C, tick: [0x229A0, 0xB0D0B580, 0x914E904F, 0xF837F06C] },
+  gen3: { layout: 2, settings: 0x18000BE4, tick: [0x244BC, 0xB0CEB580, 0x914C904D, 0xFC5BF07D] },
+  neon: { layout: 3, settings: 0x18000290, tick: [0x2533C, 0xB0CEB580, 0x914C904D, 0xF96AF07F] },
+};
+function careTickMatches(rom, [off, original, ...tail], helper) {
+  return tail.every((word, i) => u32(rom, off + 4 * (i + 1)) === word) &&
+    (helper === undefined ? u32(rom, off) === original : bw(xip(off), xip(helper)).every((h, i) => u16(rom, off + 2 * i) === h));
+}
+function careFind(rom, stub) {
+  for (let a = stub; a + 0x60 <= stub + 0x1000; a += 16) if (u32(rom, a + CARE_RECORD) === CARE_MAGIC && u32(rom, a + 0x58) === CARE_OPTIONS_MAGIC) return a;
+  return -1;
+}
+/* true when put in. Not where the firmware differs or the page has no room. */
+function careInstall(rom, stub, profile, bytes) {
+  const P = CARE_PROFILES[profile];
+  if (!P || !bytes || u32(bytes, CARE_RECORD) !== CARE_MAGIC || u32(bytes, 0x58) !== CARE_OPTIONS_MAGIC || !careTickMatches(rom, P.tick)) return false;
+  let at = -1; for (let a = (stub + 0x1000 - bytes.length) & ~15; a >= stub + 0x300; a -= 16) if (isFF(rom, a, bytes.length)) { at = a; break; }
+  if (at < 0) return false;
+  const code = new Uint8Array(bytes);
+  w32(code, 0x44, P.tick[0]); w32(code, 0x48, P.settings); w32(code, 0x4C, P.layout); w32(code, 0x50, P.tick[1]);
+  bw(xip(at + 0x54), xip(P.tick[0] + 4)).forEach((h, i) => w16(code, 0x54 + 2 * i, h));
+  w32(code, 0x5C, CARE_AUTOPILOT_PATCH); w32(code, 0x60, 0); w32(code, 0x64, 0);
+  rom.set(code, at);
+  bw(xip(P.tick[0]), xip(at)).forEach((h, i) => w16(rom, P.tick[0] + 2 * i, h));
+  return true;
+}
+function careStrip(rom, stub) {
+  const at = careFind(rom, stub); if (at < 0) return;
+  const P = Object.values(CARE_PROFILES).find((q) => q.layout === u32(rom, at + 0x4C) && q.tick[0] === u32(rom, at + 0x44) && q.settings === u32(rom, at + 0x48) && q.tick[1] === u32(rom, at + 0x50));
+  if (!P || !careTickMatches(rom, P.tick, at)) throw new Error('the care hook does not fit this ROM');
+  w32(rom, P.tick[0], P.tick[1]);
+}
+const sixMod = () => root.ParamixSix || (typeof require !== 'undefined' ? require('./six.js') : null);
 /* GPLAY (1.7.2 test14): play time in DOOM, Wolfenstein, Game Boy and Master System earns Tamapoints (the programs read
  * this flag from the menu's settings block, see emu/src/emu/gplay.h). Only in a ROM with the Paradise. */
 const F_GPLAY = 64, GPLAY = true;
@@ -479,7 +521,7 @@ function feldSlots(rom, tpl) {
  * picture table found by its shape, item table (46-byte records), English
  * text table found by its marker words. Name = text number in the record plus one.
  */
-const SATZ = 46, CH_A = 318;
+const SATZ = 46, CH_A = 318, ITEM_GAP = true;
 const SONDER = { 305: ' ', 317: ' ', 375: '&', 376: "'", 381: '.', 370: '!', 388: '?', 382: '/' };
 for (let i = 0; i < 10; i++) SONDER[306 + i] = String(i);   // 1.6.8: digits (names changed in the Studio)
 const WORTE = ['FOOD', 'SNACKS', 'OUTSIDE TOY', 'LAB LOG', 'MILK'];
@@ -511,7 +553,8 @@ function itemTabelle(d, nb) {
     const seen = new Set(); let n = 0;
     while (n < 400 && o + n * SATZ + 5 < d.length) {
       const k = u16(d, o + n * SATZ), b = u16(d, o + n * SATZ + 4);
-      if (k < 5001 || k > 9999 || b >= nb || seen.has(k)) break;
+      // 1.7.7 ITEM_GAP: Neon Planets has one blank record (id 5000) in its table, the snacks follow behind it
+      if (k < (ITEM_GAP ? 5000 : 5001) || k > 9999 || b >= nb || seen.has(k)) break;
       seen.add(k); n++;
     }
     if (n > bn) { bn = n; best = o; }
@@ -589,6 +632,7 @@ function itemCatalog(d) {
     const o = it + i * SATZ, id = u16(d, o);
     if (id < 5001 || id > 8999) continue;
     const pic = u16(d, o + 4);
+    if (ITEM_GAP && !pic && !u16(d, o + 2)) continue;   // blank record (Neon: 5118 without picture and text)
     const pi = picInfo(d, bt, pic);
     out.push({ id, fixed: u16(d, o + 24) === 0xFFFF, pic, sum: pi ? pi.sum : 0, at: pi, text: u16(d, o + 2) + 1, name: tt >= 0 ? zeichenkette(d, tt, u16(d, o + 2) + 1) : '' });
   }
@@ -643,6 +687,242 @@ function catalogBlob(cat) {
   return b;
 }
 
+/*
+ * 1.7.7 LOOK_ED: look editor and PROGRESS in the TAMA menu (ideas by ZW Cai). Behind the catalog's PEXT table lies a
+ * look block ("PLK1"), read by the menu:
+ *  +0 magic, +4 length, +8 u16 looks, u16 file pairs, u16 missions, u16 flags (1 rebuild patch, 2 planets, 4 colours)
+ *  +16 flash address of the active Tama's picture record (its length at +0x10C invalid = the game builds it again)
+ *  +20 image table, +24 patched place in the firmware, +28 its 6 original bytes, +36 u16 planet byte, u8 mask
+ *  +40 16 colour palettes (slots 2..7), +232 the patch's code (54 bytes), +296 looks (16 bytes: id, picture group,
+ *  body sub picture, eyes x/y and mouth x/y from the body's centre, byte sums of the three sub pictures), then the
+ *  Tama file pairs (u16 bit open, u16 bit seen) and the missions (u16 offset, s8 width (negative: bytes of a bit set),
+ *  u8 0, u32 target, three u16 flag bits, u16 0).
+ * The patch: the game's rebuild of the active Tama copies body to eyes and sets generation 1 and the default colour.
+ * The menu gives the picture record an invalid length (0xFF000000); the game builds the picture again and the patch
+ * keeps eyes and colour while it sees that length (an ordinary rebuild, e.g. when the Tama grows, stays as it was).
+ */
+const FELD_TIGHT = true;   // 1.7.7: catalog right behind the menu program where whole pages do not fit
+const LOOK_ED = true, LOOK_MAGIC = 0x314B4C50, LOOK_HEAD = 296, LOOK_CAVE = 232;
+const NEON_ROSTER = 0xB0A28;
+const MISSIONS = [[0xB8, 2, 500], [0xBA, 2, 500], [0xBC, 2, 100], [0xBE, 2, 100], [0xC0, 2, 100], [0xC2, 2, 1000], [0xC4, 2, 10],
+  [0xC6, 2, 7], [0xC8, 2, 50], [0xCA, 2, 50], [0xCC, 2, 100], [0xCE, 2, 50], [0xD0, 2, 100], [0xD4, 4, 99999], [0xD8, 2, 50],
+  [0xDA, 2, 50], [0xDC, -3, 18], [0xDF, -2, 12], [0xE1, -2, 16], [0xE3, -2, 16], [0xE5, -2, 16], [0xE7, -2, 16]];
+const MISSIONS_NEON = [[0xC4, 2], [0xC6, 2], [0xC8, 2], [0xCA, 2], [0xCC, 2], [0xCE, 2], [0xD0, 2], [0xD2, -1], [0xD4, 2], [0xD6, 2],
+  [0xD8, 2], [0xDA, 2], [0xDC, 2], [0xE0, 4], [0xE4, 2], [0xE6, 2], [0xE8, -3], [0xEB, -2], [0xED, -2], [0xEF, -2], [0xF1, -2], [0xF3, -2]];
+/* the game's rebuild of the active Tama: movw/movt r1, then body -> eyes, generation 1, colour | 0x1F, then bl */
+function lookSite(d) {
+  const hits = [];
+  for (let o = 0x11000; o + 40 < Math.min(d.length, 0xB0000); o += 2) {
+    if ((d[o + 1] & 0xFB) !== 0xF2 || (d[o + 3] & 0x0F) !== 0x01 || (d[o] & 0xF0) !== 0x40) continue;
+    if (d[o + 4] !== 0xC1 || d[o + 5] !== 0xF6 || d[o + 6] !== 0x00 || d[o + 7] !== 0x01) continue;
+    const q = o + 8, im = (k) => u16(d, q + k) & 0xFFF;
+    if (u16(d, q) !== 0xF8B1 || u16(d, q + 4) !== 0xF8A1 || u16(d, q + 8) !== 0x2001 || u16(d, q + 10) !== 0xF8A1 || u16(d, q + 14) !== 0xF891 ||
+      u32(d, q + 18) !== 0x001FF040 || u16(d, q + 22) !== 0xF881 || (d[q + 3] >> 4) || (d[q + 7] >> 4) || (d[q + 13] >> 4)) continue;
+    const body = im(2);
+    if (im(6) !== body + 2 || im(12) !== body + 10 || im(16) !== body + 21 || im(24) !== body + 21) continue;
+    if ((u16(d, q + 26) & 0xF800) !== 0xF000 || (u16(d, q + 28) & 0xD000) !== 0xD000) continue;   // bl
+    hits.push({ at: o, gen: body + 10 });
+  }
+  return hits.length === 1 ? hits[0] : null;
+}
+/* 1.7.7 NEON_TRAVEL (from ParaLab 0.2.79 by ZW Cai): Neon Planets, young and adult Tamas may travel between unlocked
+ * planets when the menu's TAMA, PLANET TRAVEL is on (settings 0xFC4 = 0xB6, as ParaLab). The firmware locks travel for
+ * stages above 3 at 0x29CD0 (cmp r0, #3; it gt; movs r2, #1); a bl to a small helper in the stub page replays that,
+ * but lets stages 4 and 5 through with the option on. The helper sits right under the top part (care hook). */
+const NEON_TRAVEL = true, F_NEON_TRAVEL = 0x20000, NT_SITE = 0x29CD0, NT_CHECK = 0xBFC82803, NT_MAGIC = 0x3156544E, NT_OPT = 0x18000290 + 0xFC4;
+function blTarget(rom, at) {
+  const h1 = u16(rom, at), h2 = u16(rom, at + 2), S = (h1 >> 10) & 1, J1 = (h2 >> 13) & 1, J2 = (h2 >> 11) & 1;
+  const I1 = (~(J1 ^ S)) & 1, I2 = (~(J2 ^ S)) & 1;
+  let off = (S << 24) | (I1 << 23) | (I2 << 22) | ((h1 & 0x3FF) << 12) | ((h2 & 0x7FF) << 1);
+  if (S) off -= 1 << 25;
+  return at + 4 + off;
+}
+function neonTravelPatch(rom, stub, restore = false) {
+  const s = NT_SITE;
+  if (!NEON_TRAVEL || rom.length < s + 16 || u32(rom, s - 4) !== 0x0082F3C0 || u32(rom, s + 6) !== 0x1068F643) return false;
+  if (restore) {
+    if ((u16(rom, s + 2) & 0xD000) !== 0xD000 || (u16(rom, s) & 0xF800) !== 0xF000) return false;
+    const at = blTarget(rom, s);
+    if (at < stub || at + 0x20 > stub + 0x1000 || u32(rom, at + 0x14) !== NT_OPT || u32(rom, at + 0x18) !== NT_MAGIC) return false;
+    w32(rom, s, NT_CHECK); w16(rom, s + 4, 0x2201); rom.fill(0xFF, at, at + 0x20);
+    return true;
+  }
+  if (u32(rom, s) !== NT_CHECK || u16(rom, s + 4) !== 0x2201) return false;
+  let top = stub + 0x1000; while (top > stub + 0x300 && !isFF(rom, top - 16, 16)) top -= 16;
+  const at = top - 0x20;
+  if (at < stub + 0x300 || !isFF(rom, at, 0x20)) return false;
+  // r0 = stage, r2 = 0: stage <= 3 free as before, above 5 locked, 4 and 5 free only with the option
+  [0x2803, 0xDD06, 0x2805, 0xDC03, 0x4802, 0x7800, 0x28B6, 0xD000, 0x2201, 0x4770].forEach((w, i) => w16(rom, at + 2 * i, w));
+  w32(rom, at + 0x14, NT_OPT); w32(rom, at + 0x18, NT_MAGIC);
+  const [h1, h2] = thumbBl(s, at); w16(rom, s, h1); w16(rom, s + 2, h2); w16(rom, s + 4, 0xBF00);
+  return true;
+}
+/* 1.7.7 TOY_ONE (from ParaLab 0.2.103 by ZW Cai): outdoor toys may take one slot (TAMA, TOYS: 1 SLOT on the device,
+ * off at first). In the game's placement scene "ldrh r0,[r0,#22]; cmp r0,#3" becomes a bl to a helper in the stub page
+ * that turns size 4 into 3 while the option is on (settings 0xFE4 = 0xD3; ParaLab uses 0xFCC, our AUTO CARE schedule).
+ * Rendering and scripts use the item as it is. Same places as ParaLab per edition. */
+const TOY_ONE = true, F_TOY_ONE = 0x40000, TOY_ONE_SAVE = 0xFE4, TOY_ONE_MAGIC = 0x31594F54, TOY_ONE_ORIG = 0x28038AC0;
+const TOY_ONE_SITES = { gen1: [0x4D85C, 0x0540F8D0, 0x00C0F244], jade: [0x4F804, 0x0540F8D0, 0x00C0F244],
+  gen3: [0x54FCC, 0x0544F8D0, 0x1084F244], neon: [0x55692, 0x0544F8D0, 0x009CF643] };
+function toyOnePatch(rom, stub, profile, restore = false) {
+  const e = TOY_ONE && TOY_ONE_SITES[profile], P = CARE_PROFILES[profile];
+  if (!e || !P) return false;
+  const [s, before, after] = e;
+  if (u32(rom, s - 4) !== before || u32(rom, s + 4) !== 0xE7FFD110 || u32(rom, s + 8) !== after) return false;
+  const opt = P.settings + TOY_ONE_SAVE;
+  if (restore) {
+    if ((u16(rom, s + 2) & 0xD000) !== 0xD000 || (u16(rom, s) & 0xF800) !== 0xF000) return false;
+    const at = blTarget(rom, s);
+    if (at < stub + 0x2E0 || at + 0x20 > stub + 0x1000 || u32(rom, at + 0x18) !== opt || u32(rom, at + 0x1C) !== TOY_ONE_MAGIC) return false;
+    w32(rom, s, TOY_ONE_ORIG); rom.fill(0xFF, at, at + 0x20);
+    return true;
+  }
+  if (u32(rom, s) !== TOY_ONE_ORIG) return false;
+  let top = stub + 0x1000; while (top > stub + 0x300 && !isFF(rom, top - 16, 16)) top -= 16;
+  let at = top - 0x20;
+  // Jade with the look block: the page is full above 0x300; then the last 32 bytes under the Tama File (0x300)
+  if (at < stub + 0x300 || !isFF(rom, at, 0x20)) at = stub + 0x2E0;
+  if (!isFF(rom, at, 0x20)) return false;
+  // ldrh r0,[r0,#22]; cmp r0,#4; bne 1f; ldr r1,opt; ldrb r1,[r1]; cmp r1,#0xd3; it eq; moveq r0,#3; 1: cmp r0,#3; bx lr
+  [0x8AC0, 0x2804, 0xD104, 0x4904, 0x7809, 0x29D3, 0xBF08, 0x2003, 0x2803, 0x4770].forEach((w, i) => w16(rom, at + 2 * i, w));
+  w32(rom, at + 0x18, opt); w32(rom, at + 0x1C, TOY_ONE_MAGIC);
+  const [h1, h2] = thumbBl(s, at); w16(rom, s, h1); w16(rom, s + 2, h2);
+  return true;
+}
+function thumbBl(from, to) {
+  const off = to - (from + 4), s = off < 0 ? 1 : 0, i1 = (off >> 23) & 1, i2 = (off >> 22) & 1;
+  const j1 = (i1 ^ 1) ^ s, j2 = (i2 ^ 1) ^ s;
+  return [0xF000 | (s << 10) | ((off >> 12) & 0x3FF), 0xD000 | (j1 << 13) | (j2 << 11) | ((off >> 1) & 0x7FF)];
+}
+/* the code the patched place calls: keeps eyes and colour while the picture record's length is the menu's mark */
+function thumbMov(top, rd, v) { const i = (v >> 11) & 1, i4 = (v >> 12) & 15, i3 = (v >> 8) & 7; return [(top ? 0xF2C0 : 0xF240) | (i << 10) | i4, (i3 << 12) | (rd << 8) | (v & 255)]; }
+function lookCave(d, site, record) {
+  const c = new Uint8Array(56), s = site.at, a = 0x60000000 + record + 0x10C;
+  const h = (o, v) => w16(c, o, v);
+  c.set(d.subarray(s, s + 8), 0);                                  // movw/movt r1
+  const lo = thumbMov(false, 0, a & 0xFFFF), hi = thumbMov(true, 0, a >>> 16);
+  h(8, lo[0]); h(10, lo[1]); h(12, hi[0]); h(14, hi[1]);            // r0 = the record's length in the flash window
+  h(16, 0x6800);                                                     // ldr r0, [r0]
+  h(18, 0xF1B0); h(20, 0x4F7F);                                      // cmp.w r0, #0xFF000000
+  h(22, 0xD100);                                                     // bne reset
+  h(24, 0x4770);                                                     // bx lr (keep eyes and colour)
+  c.set(d.subarray(s + 8, s + 34), 26);                              // reset: the game's own lines
+  h(52, 0x4770);
+  return c;
+}
+/* where the active Tama's picture record lies (table of the game's picture records, checked) */
+function lookRecord(d, P) {
+  const L = [[0x104, false, 0x94214, 0xDEE000], [0x108, false, 0x9954C, 0xDEE000], [0x114, false, 0xACBB8, 0xDCE000]];
+  if (P.ring) return u32(d, 0xAE954) === 0x60E4E000 && u32(d, 0xAE958) === 0x60D8F000 && u32(d, 0xAE95C) === 0x60E52000 ? 0xE4E000 : 0;
+  for (const [t, , tab, rec] of L) if (P.tama === t && u32(d, tab) === 0x60000000 + rec && u32(d, tab + 4) === 0x60004000 + rec && u32(d, tab + 8) === 0x60008000 + rec) return rec;
+  return 0;
+}
+function lookSum(d, a, n) { let s = 0; for (let i = 0; i < n; i++) s += d[a + i]; return (s & 0xFFFF) || 1; }
+/* sub picture k of image entry idx: { at, len, sum } or null (only up to 64x64, 4 bit, byte packed with the 0x53 mask) */
+function lookSub(d, bt, idx, k) {
+  if (idx >= u32(d, bt) / 4) return null;
+  const e = bt + u32(d, bt + 4 * idx);
+  if (e & 3 || d[e + 4] !== 0xA7 || d[e + 5] !== 2 || !d[e + 8] || d[e + 8] > 64 || (d[e + 8] & 1) || !d[e + 9] || d[e + 9] > 64 || k >= u16(d, e + 6) || u16(d, e + 16) !== 0) return null;
+  const po = u16(d, e + 18), px = u16(d, e + 20);
+  if (po + 32 > px || px & 3) return null;
+  const w = u32(d, e + px + 8 * k), ln = u32(d, e + px + 8 * k + 4);
+  if (w & 0x80000000 || !ln || ln > 4096) return null;
+  const at = e + px + w;
+  return { at, len: ln, sum: lookSum(d, at, ln) };
+}
+function lookBlob(d, P, catList, at, noSky) {
+  const C = typeof ParamixCore !== 'undefined' ? ParamixCore : (typeof require !== 'undefined' ? require('./core.js') : null);
+  if (!C) return null;
+  let ctx; try { ctx = C.openRom(d); } catch (e) { return null; }
+  const bt = bildTabelle(d); if (bt < 0) return null;
+  const site = lookSite(d), record = lookRecord(d, P), L = C.paraLayers(ctx.files[0]);
+  const groups = new Map(); for (const c of C.charGroups(ctx)) if (!groups.has(c.id)) groups.set(c.id, c.group);
+  const chars = catList.filter((c) => c.fixed === 2);
+  const pose = (g) => { let best = null; for (const f of L ? L.frames : []) { const b = f.find((l) => l.img === g), e = f.find((l) => l.img === g + 1), m = f.find((l) => l.img === g + 2); if (!b || !e || !m) continue; const neu = e.sub === 0 && m.sub === 0; if (!best || (neu && !best.neu)) best = { b, e, m, neu }; if (neu) break; } return best; };
+  const s8 = (v) => v >= -128 && v <= 127;
+  const looks = [];
+  for (const c of chars) {
+    const g = groups.get(c.id), p = g !== undefined ? pose(g) : null;
+    if (!p || !p.neu) continue;
+    const b = lookSub(d, bt, g, p.b.sub), e = lookSub(d, bt, g + 1, 0), m = lookSub(d, bt, g + 2, 0);
+    const ex = p.e.x - p.b.x, ey = p.e.y - p.b.y, mx = p.m.x - p.b.x, my = p.m.y - p.b.y;
+    if (!b || !e || !m || !s8(ex) || !s8(ey) || !s8(mx) || !s8(my) || p.b.sub > 255) continue;
+    looks.push({ id: c.id, g, bsub: p.b.sub, ex, ey, mx, my, sums: [b.sum, e.sum, m.sum] });
+  }
+  // colour palettes: the 64x64 picture with 16 palettes that all start 0x07E0, 12
+  let variants = null;
+  ctx.entries.forEach((e) => { if (variants) return; const h = C.spriteHeader(e); if (h.numPal !== 16 || h.bpp !== 2 || h.sw !== 64 || h.sh !== 64 || h.numSprites !== 1) return; const pals = []; for (let p = 0; p < 16; p++) { const o = h.palOffset + 32 * p; pals.push([0, 1, 2, 3, 4, 5, 6, 7].map((k) => u16(e, o + 2 * k))); } if (pals.every((q) => q[0] === 0x07E0 && q[1] === 12)) variants = pals; });
+  // Tama files: per field the 22 (Neon 22/21/21) entries of the game's list
+  const pairs = [], st = (c) => c.sum & 255, fld = (c) => (c.sum >> 8) - 1;
+  if (P.ring) {
+    for (let f = 0; f < 3; f++) {
+      const ptr = u32(d, NEON_ROSTER + 8 * f), n = u32(d, NEON_ROSTER + 8 * f + 4), r = ptr - 0x10000000 + XIP_DEC;
+      if (ptr < 0x10000000 || n < 1 || n > 32 || r < XIP_DEC || r + 2 * n > d.length) { pairs.length = 0; break; }
+      for (let i = 0; i < n; i++) { const id = u16(d, r + 2 * i); if (!chars.some((c) => c.id === id)) { pairs.length = 0; f = 3; break; } pairs.push([(0x94 + 4 * f) * 8 + i, (0xA4 + 4 * f) * 8 + i]); }
+    }
+  } else {
+    for (let f = 0; f < 3; f++) {
+      const list = chars.filter((c) => fld(c) === f && st(c) >= 3).sort((a, b) => a.id - b.id);
+      if (list.length !== 22) continue;
+      list.forEach((c, i) => {
+        const open = P.tama === 0x104 ? 0x88 * 8 + c.id % 1000 : ((P.tama === 0x114 ? 0x94 : 0x88) + 4 * f) * 8 + i;
+        pairs.push([open, open + 128]);
+      });
+    }
+    // SIX_PL: six fields with the game's Tama File (book.s): Land, Water, Sky in its added regions (opened 0xF80,
+    // seen 0xF8C, 4 bytes each, bit = place in the list sorted by number, as sixBookApply lists them)
+    if (SIX_BOOK && P.name === 'gen3' && pairs.length === 66 && isSix(d)) {
+      let tab = null; try { tab = C.charTable(C.arc2Files(d, C.ASSET_BASE)[0]); } catch (e) { tab = null; }
+      const add = tab ? [1, 2, 3].map((f) => tab.filter((c) => c.field === f && c.stage >= 3 && c.stage <= 5).map((c) => c.id).sort((a, b) => a - b)) : [];
+      if (add.length === 3 && add.every((l) => l.length === 22) && add.flat().every((id) => chars.some((c) => c.id === id)))
+        add.forEach((l, k) => l.forEach((id, i) => pairs.push([(0xF80 + 4 * k) * 8 + i, (0xF8C + 4 * k) * 8 + i])));
+    }
+    // 1.7.7 BOOK_JADE_SKY: Jade Forest with Sky, the Sky page of its Tama File (opened 0xF80, seen 0xF8C)
+    { const Six = sixMod();
+      if (SIX_BOOK && Six && Six.BOOK_JADE_SKY && !noSky && P.name === 'jade' && pairs.length === 66 && isSix(d)) {
+        let tab = null; try { tab = C.charTable(C.arc2Files(d, C.ASSET_BASE)[0]); } catch (e) { tab = null; }
+        const sky = tab ? tab.filter((c) => c.field === 3 && c.stage >= 3 && c.stage <= 5 && c.id < 9000).map((c) => c.id).sort((a, b) => a - b) : [];
+        if (sky.length === 22 && sky.every((id) => chars.some((c) => c.id === id))) sky.forEach((id, i) => pairs.push([0xF80 * 8 + i, 0xF8C * 8 + i]));
+      } }
+  }
+  // missions (Neon in its own order and place; Tropical/Glacier 12 bytes further than Land and Jade)
+  const mis = [];
+  if (P.ring) MISSIONS_NEON.forEach(([o, w], i) => mis.push([o, w, MISSIONS[i][2], [0xF8 * 8 + i, 0xFC * 8 + i, 0x100 * 8 + i]]));
+  else {
+    const sh = P.tama === 0x114 ? 12 : 0;
+    if (P.bag[0] === 0xB4 + sh) MISSIONS.forEach(([o, w, t], i) => { const b = (0xF4 + sh) * 8 + i; mis.push([o + sh, w, t, [b, b - 32, b - 64]]); });
+  }
+  const patch = !!(site && record && looks.length);
+  const n = LOOK_HEAD + 16 * looks.length + 4 * pairs.length + 16 * mis.length, b = new Uint8Array(n);
+  w32(b, 0, LOOK_MAGIC); w32(b, 4, n); w16(b, 8, looks.length); w16(b, 10, pairs.length); w16(b, 12, mis.length);
+  w16(b, 14, (patch ? 1 : 0) | (P.ring ? 2 : 0) | (variants ? 4 : 0));
+  w32(b, 16, patch ? record : 0); w32(b, 20, bt);
+  if (patch) { w32(b, 24, site.at); b.set(d.subarray(site.at, site.at + 6), 28); b.set(lookCave(d, site, record), LOOK_CAVE); }
+  if (P.ring) { w16(b, 36, 0x89); b[38] = 7; }
+  if (variants) variants.forEach((p, k) => { for (let j = 0; j < 6; j++) w16(b, 40 + 12 * k + 2 * j, p[2 + j]); });
+  let o = LOOK_HEAD;
+  for (const l of looks) { w16(b, o, l.id); w16(b, o + 2, l.g); b[o + 4] = l.bsub; b[o + 5] = l.ex & 255; b[o + 6] = l.ey & 255; b[o + 7] = l.mx & 255; b[o + 8] = l.my & 255; w16(b, o + 10, l.sums[0]); w16(b, o + 12, l.sums[1]); w16(b, o + 14, l.sums[2]); o += 16; }
+  for (const [a, s] of pairs) { w16(b, o, a); w16(b, o + 2, s); o += 4; }
+  for (const [mo, w, t, fl] of mis) { w16(b, o, mo); b[o + 2] = w & 255; w32(b, o + 4, t); w16(b, o + 8, fl[0]); w16(b, o + 10, fl[1]); w16(b, o + 12, fl[2]); o += 16; }
+  return { blob: b, patch: patch ? { site: site.at, bytes: [...thumbBl(site.at, at + LOOK_CAVE), 0xE00D] } : null, looks: looks.length, pairs: pairs.length, mis: mis.length };
+}
+/* the menu's look block (flash address: behind the catalog or in the stub page) or -1 */
+function lookAt(rom, f) {
+  if (f.stubOff && u32(rom, f.stubOff + LREC_OFF) === LOOK_MAGIC) return f.stubOff + LREC_OFF;
+  const catOff = f.catOff, catN = f.catN;
+  if (!catOff || u32(rom, catOff) !== CAT_MAGIC) return -1;
+  let e = catOff + 8 + 28 * catN; if (u32(rom, e) !== EXT_MAGIC) return -1;
+  e += 4 + 12 * catN;
+  return u32(rom, e) === LOOK_MAGIC ? e : -1;
+}
+/* the firmware's rebuild back to the original (before the menu goes) */
+function lookUnpatch(out, at) {
+  if (at < 0) return;
+  const s = u32(out, at + 24);
+  if (!s || s + 6 > 0xB0000) return;
+  if (u16(out, s + 4) === 0xE00D && (u16(out, s) & 0xF800) === 0xF000) out.set(out.subarray(at + 28, at + 34), s);
+}
+
 // ---------------------------------------------------------------- install and remove
 function doomCodeEnd(rom) {
   let e = DOOM_SAVE;
@@ -657,6 +937,11 @@ function feldStrip(rom, emb, E) {
   const f = feldFind(out, emb.stub);
   if (!f) return out;
   const tab = E.sceneTable(out);
+  if (LOOK_ED && u32(out, f.stubOff + LREC_OFF) === LOOK_MAGIC) lookUnpatch(out, f.stubOff + LREC_OFF);   // 1.7.7: look block in the stub page
+  { const Six = SIX_BOOK ? sixMod() : null; if (Six && Six.sixBookStrip) Six.sixBookStrip(out, f.stubOff); }   // SIX_PL: the Tama File back
+  if (NEON_TRAVEL) neonTravelPatch(out, f.stubOff, true);   // NEON_TRAVEL: the firmware check back
+  if (TOY_ONE) for (const k of Object.keys(TOY_ONE_SITES)) toyOnePatch(out, f.stubOff, k, true);   // TOY_ONE: the placement check back
+  if (CARE_AUTO) careStrip(out, f.stubOff);   // CARE_AUTO: the care tick back
   launchRestore(out, f.stubOff);   // start device: scene handlers back, trampolines gone (before the menu area is erased)
   const prev = f.stubOff === STUB_OFF ? E.installedOrigs(out, tab) : [0, 1, 2, 3].map((k) => u32(out, f.stubOff + 0x94 + 4 * k));
   // Program and catalog
@@ -666,6 +951,7 @@ function feldStrip(rom, emb, E) {
   if (f.catOff > f.off && u32(rom, f.catOff) === CAT_MAGIC) {
     let ce = f.catOff + 8 + (f.version >= 3 ? 28 : 24) * f.catN;
     if (u32(rom, ce) === EXT_MAGIC) ce += 4 + 12 * f.catN;
+    if (LOOK_ED && u32(rom, ce) === LOOK_MAGIC) { lookUnpatch(out, ce); ce += u32(rom, ce + 4); }   // 1.7.7: the game's rebuild back first
     end = Math.max(end, page(ce));
   }
   if (f.slotOff > f.off && f.slotOff < end) end = f.slotOff;
@@ -715,13 +1001,29 @@ function feldApply0(rom, opts, saved, emb, E) {
   if (!prev && !isFF(out, stubOff, 0x1000)) throw new Error('no room for the launcher');
   const catList = bag ? itemCatalog(out) : [];
   if (tama) { const pack = catList.pack; catList.push(...charCatalog(out, P)); catList.sort((a, b) => a.id - b.id); catList.pack = pack; }
-  const cat = bag || tama ? catalogBlob(catList) : new Uint8Array(0);
-  const fsz = page(emb.feld.length), csz = page(cat.length);
+  let cat = bag || tama ? catalogBlob(catList) : new Uint8Array(0);
+  // 1.7.7 LOOK_ED: look block behind the catalog (looks, Tama files, missions, the rebuild patch)
+  let look = LOOK_ED && tama && opts.look !== false ? lookBlob(out, P, catList, 0) : null;
+  if (look) { const c2 = new Uint8Array(cat.length + look.blob.length); c2.set(cat); c2.set(look.blob, cat.length); cat = c2; }
+  let fsz = page(emb.feld.length), csz = page(cat.length);
   const doom = kind === 1;
   let prog = doom ? doomCodeEnd(out) : stubOff + 0x1000;
   // DOOM with T18Emu as a further program (start device, 1.6.8): its flash part at 0x0F0000 lies in DOOM's free end
   const tsz = launch ? launchSize(out, E.sceneTable(out)) : 0;   // start device: trampoline pages behind the menu
   if (doom) while (prog + fsz + csz + tsz <= DOOM_SAVE && !isFF(out, prog, fsz + csz + tsz)) prog += 0x1000;
+  const lim = stubOff === STUB_OFF ? FELD_END : CODE_END;
+  // 1.7.7 FELD_TIGHT: no room with whole pages (Land, Jade: the menu must end at 0x0C0000): the catalog follows the
+  // program at the next 256 bytes
+  const tight = () => { fsz = (emb.feld.length + 0xFF) & ~0xFF; csz = page(prog + fsz + cat.length) - (prog + fsz); };
+  if (FELD_TIGHT && !doom && prog + fsz + csz + tsz > lim) tight();
+  // 1.7.7 LOOK_ED: still no room behind the catalog: the look block goes into the stub page
+  let lookStub = false;
+  if (look && !doom && prog + fsz + csz + tsz > lim && look.blob.length <= 0x1000 - LREC_OFF - 0x100) {
+    cat = cat.subarray(0, cat.length - look.blob.length); lookStub = true;
+    // 1.7.7: in the stub page the Sky Tama File (book) has no room anyway; without its bits the care hook still fits
+    { const l2 = lookBlob(out, P, catList, 0, true); if (l2.blob.length < look.blob.length) look = l2; }
+    if (FELD_TIGHT && fsz & 0xFFF) tight(); else csz = page(cat.length);
+  }
   const tOff = page(prog + fsz + csz);
   const catOff = cat.length ? prog + fsz : 0;
 
@@ -821,6 +1123,7 @@ function feldApply0(rom, opts, saved, emb, E) {
   if (u32(f, ci + 4) >= 9) { w32(f, ci + 600, launch && opts.mainSrc ? opts.mainSrc : 0); w32(f, ci + 604, launch && opts.auto ? 1 : 0); }
   out.set(f, prog);
   if (cat.length) out.set(cat, catOff);
+  const lookAtAddr = look ? (lookStub ? stubOff + LREC_OFF : catOff + cat.length - look.blob.length) : 0;
   // carry over saved slots (the active field lives in the save itself)
   if (fields) { const used = new Set(), g = Object.assign({ nslots }, fs);
     for (const s of saved || []) {
@@ -841,6 +1144,15 @@ function feldApply0(rom, opts, saved, emb, E) {
   out.set(st, stubOff);
   HOOK_OFF.forEach((h, k) => w32(out, tab.PSID_HOME + 12 + 4 * k, (xip(stubOff) + h) | 1));
   if (launch) launchRedirect(out, tab, stubOff, tOff);
+  if (lookStub) out.set(look.blob, lookAtAddr);
+  if (look && look.patch) { const [h1, h2] = thumbBl(look.patch.site, lookAtAddr + LOOK_CAVE); w16(out, look.patch.site, h1); w16(out, look.patch.site + 2, h2); w16(out, look.patch.site + 4, 0xE00D); }
+  { const Six = SIX_BOOK && !launch ? sixMod() : null; if (Six && Six.sixBookApply && Six.sixBookApply(out, stubOff)) w32(out, prog + ci + 36, u32(out, prog + ci + 36) | F_BOOK6); }
+  // 1.7.7 test17 CARE_EMB: the Studio hands over only menu and stub; the care hook comes from the embedded parts then
+  // (Bernd: AUTO CARE missing on Glacier, the hook was never put in from the page)
+  const careBin = emb.care || (CARE_EMB && embedded() ? embedded().care : null);
+  if (CARE_AUTO && !launch && tama && careBin) careInstall(out, stubOff, P.name, careBin);   // CARE_AUTO: hook for AUTO CARE
+  if (NEON_TRAVEL && P.name === 'neon' && !launch && tama && neonTravelPatch(out, stubOff)) w32(out, prog + ci + 36, u32(out, prog + ci + 36) | F_NEON_TRAVEL);
+  if (TOY_ONE && !launch && tama && toyOnePatch(out, stubOff, P.name)) w32(out, prog + ci + 36, u32(out, prog + ci + 36) | F_TOY_ONE);
   return out;
 }
 
@@ -935,6 +1247,7 @@ function cleanApply0(rom, opts, emb) {
   return out;
 }
 
+const FELD_CARE_B64 = '__FELD_CARE_B64__';   // CARE_AUTO
 const FELD_B64 = '__FELD_B64__', FELD_STUB_B64 = '__FELD_STUB_B64__', FELDC_B64 = '__FELDC_B64__', FELDS_B64 = '__FELDS_B64__', FELDCS_B64 = '__FELDCS_B64__';
 // 1.7.6 FELD_BIG: the menu with Pull Request 41 (batch items, slot copy and clear, save link) is about 10 KB bigger.
 // Where it does not fit (DOOM with the Paradise and saves, a big main program), the menu of 1.7.5 goes in instead.
@@ -945,8 +1258,14 @@ function smallMenu(emb, clean) {
 }
 function feldApply(rom, opts, saved, emb, E) {
   try { return feldApply0(rom, opts, saved, emb, E); }
-  // the 1.7.5 menu has no settings ring: not for Neon
-  catch (e) { const ed = edition(rom), s = FELD_BIG && roomErr(e) && !(ed && ed.profile.ring) && smallMenu(emb, false); if (!s) throw e; return feldApply0(rom, opts, saved, Object.assign({}, emb, { feld: s }), E); }
+  catch (e0) {
+    let e = e0;
+    // 1.7.7 LOOK_ED: no room with the look block: the menu without look and progress first
+    if (LOOK_ED && roomErr(e) && opts.tama && opts.look !== false) { opts = Object.assign({}, opts, { look: false }); try { return feldApply0(rom, opts, saved, emb, E); } catch (e2) { e = e2; } }
+    // the 1.7.5 menu has no settings ring: not for Neon
+    const ed = edition(rom), s = FELD_BIG && roomErr(e) && !(ed && ed.profile.ring) && smallMenu(emb, false); if (!s) throw e;
+    return feldApply0(rom, LOOK_ED ? Object.assign({}, opts, { look: false }) : opts, saved, Object.assign({}, emb, { feld: s }), E);
+  }
 }
 function cleanApply(rom, opts, emb) {
   try { return cleanApply0(rom, opts, emb); }
@@ -955,11 +1274,11 @@ function cleanApply(rom, opts, emb) {
 function embedded() {
   if (FELD_B64.startsWith('__')) return null;
   if (!embedded.c) embedded.c = { feld: b64(FELD_B64), stub: b64(FELD_STUB_B64), feldc: FELDC_B64.startsWith('__') ? null : b64(FELDC_B64),   // feldc: CLEAN_ROM
-    feldS: FELDS_B64.startsWith('__') ? null : b64(FELDS_B64), feldcS: FELDCS_B64.startsWith('__') ? null : b64(FELDCS_B64) };   // 1.7.6: menu of 1.7.5
+    feldS: FELDS_B64.startsWith('__') ? null : b64(FELDS_B64), feldcS: FELDCS_B64.startsWith('__') ? null : b64(FELDCS_B64), care: FELD_CARE_B64.startsWith('__') ? null : b64(FELD_CARE_B64) };   // 1.7.6: menu of 1.7.5
   return embedded.c;
 }
 
 function emuType(rom) { const m = u32(rom, APP_OFF + 0x140); return m === 0x37584D50 ? 't7' : m === 0x38584D50 ? 't18' : m === 0x31584D50 ? 'v1' : m === PMXC && appKind(rom) === 2 ? 'tama' : ''; }
-root.ParamixFeld = { F_GPLAY, GPLAY, CLEAN_ROM, F_CLEAN, CLOCK_SEC, cleanReserved, cleanInfo, cleanBase, cleanApply, isClean, saveSlots, fieldOfSettings, lzPack, lzUnpack, slotPages, slotBuild, poolUsed, slotParse, FIELD_TEXT, characters, F_TAMA, F_SAVES, F_LAUNCH, isLaunch, launchRestore, emuType, familyOf, isSix, slotAddr, slotReadAsync, slotPlace, poolAddr, textTabelle, zeichenkette, edition, feldId, canFields, fieldNames, fieldNow, feldFind, feldSlots, feldStrip, feldApply, feldApps, appKind, itemCatalog, embedded, NAMES, F_FIELDS, F_BAG };
+root.ParamixFeld = { TOY_ONE, F_TOY_ONE, toyOnePatch, F_NEON_TRAVEL, neonTravelPatch, LOOK_ED, lookBlob, lookAt, lookSite, F_GPLAY, GPLAY, CLEAN_ROM, F_CLEAN, CLOCK_SEC, cleanReserved, cleanInfo, cleanBase, cleanApply, isClean, saveSlots, fieldOfSettings, lzPack, lzUnpack, slotPages, slotBuild, poolUsed, slotParse, FIELD_TEXT, characters, F_TAMA, F_SAVES, F_LAUNCH, isLaunch, launchRestore, emuType, familyOf, isSix, slotAddr, slotReadAsync, slotPlace, poolAddr, textTabelle, zeichenkette, edition, feldId, canFields, fieldNames, fieldNow, feldFind, feldSlots, feldStrip, feldApply, feldApps, appKind, itemCatalog, embedded, NAMES, F_FIELDS, F_BAG };
 if (typeof module !== 'undefined') module.exports = root.ParamixFeld;
 })(typeof window !== 'undefined' ? window : globalThis);

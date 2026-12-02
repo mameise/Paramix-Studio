@@ -2,6 +2,51 @@
 
 Versions are listed newest first.
 
+## 1.7.7 (2026-12-02)
+
+New:
+- Simulated visit: the visitor can come from Neon Planets.
+- Menu: TAMA has LOOK with a live picture: body, eyes, colour and age (idea by ZW Cai).
+- Menu: TAMA has PROGRESS: open or lock all Tama files, complete or reset all missions, open all planets on Neon Planets (idea by ZW Cai).
+- Simulated visit: the visitor can be any character of the loaded ROM. With an adult visitor the Tamas can breed (idea by ZW Cai).
+- Simulated gift exchange with the Paradise (CONNECTION, GIFTS), the gift comes from the loaded ROM (idea by ZW Cai).
+- TamaEmu: a save that has grown too big for the room beside the Paradise firmware no longer needs packing and stays fast. Only very long saves get a few rarely used parts packed.
+- Menu: TAMA has AUTO CARE. It keeps the Tama fed, happy, healthy and clean, on all editions (by ZW Cai).
+- AUTO CARE in the emulators: switched on in the emulator's settings, it keeps the Tama fed and happy, heals illness and cleans up the poop, on the colour Tamas also the bath. In all emulators; V1Emu without Tamaotch and Digimon for now.
+- FULL CARE also heals and cleans up.
+- TamaEmu: FULL CARE, AUTO CARE and Gotchi Points also for Tamagotchi iD and Hexagontchi.
+- AUTO CARE on a schedule: off, on, or only on chosen days between two hours (for example Mon-Fri 7:00 to 17:00). Set in the settings of T18Emu, T7Emu, V1Emu and V3Emu; for the Paradise and TamaEmu in the menu under CARE, SCHEDULE.
+- All 6 fields: outdoor toys and Clean Poop in all six fields, all ten lab games to choose from, the Land, Water and Sky recipes in the shop, the Tama File shows all six regions (by ZW Cai).
+- Menu: PROGRESS also opens the Tama files of Land, Water and Sky in a ROM with all 6 fields.
+- Device: read the clock of the Paradise and set it, to the computer's time or a time of your choice (idea from ParaLab).
+- Jade Forest with Sky: the Tama File has its own page for Sky (by ZW Cai).
+- Jade Forest with Sky: DNA per field, Water and Sky count as separate fields (by ZW Cai).
+- Neon Planets: menu TAMA, TRAVEL lets young and adult Tamas travel between the unlocked planets (by ZW Cai).
+- Menu: TAMA has TOYS. With 1 SLOT an outdoor toy takes only one place (idea by ZW Cai).
+- Reading from and writing to the device is faster.
+- Device: shows how long reading or writing still takes.
+- T18Emu: menus answer faster to a key press.
+- Flash screen: shows the battery.
+- Flash screen: hold C for about 2 seconds to go back to the game, no reset button needed (not while writing).
+
+Fixes:
+- T18Emu: playdates between two Paradise go through (they stopped at CONNECTING).
+- All 6 fields: no snow on Water, Shirotamas and the end of the egg hunt show the pictures of the field, Catching Poop, Cleaning Dust and Matching Meals show the right pictures. A ROM with 6 fields gets this when saved again, for Matching Meals with the Land, Water or Sky ROM (by ZW Cai).
+- Damaged ROM, archive or ZIP files are refused with a message.
+- The start page names Neon Planets among the recognised editions.
+- Neon Planets: the menu offers snacks too.
+- Menu: no more INFORMATION entries without a picture among the items (Tropical, Glacier).
+- All 6 fields: an adult could only move to the three fields of its own group (by ZW Cai).
+- Jade Forest with Sky: an adult could only move to the fields of its own group (by ZW Cai).
+- All 6 fields: Catching Poop showed the wrong background in Land and Jade Forest (by ZW Cai).
+- All 6 fields: the egg hunt on Land, Water and Sky showed the hunt pictures of the field in the same slot. A ROM with 6 fields gets the fix when saved again with the Land, Water or Sky ROM.
+- TamaEmu: older ROMs whose TamaEmu has run out of room for the game's own saves get new room when saved again, without packing. Before, the game lost new entries, for example in the TamaTomo book of P's.
+- TamaEmu: after many purchases in the shops, items got lost, doubled or showed without text (iD L and others). There is now much more room for them. A ROM gets it when saved again.
+- V1Emu: Digimon beeps no longer go missing and keep their length. Short tones in V3Emu too.
+- T18Emu: tones keep their length and melodies their pace when the emulator is busy for a moment, also right after a key press.
+- V1Emu: Mothra and Genjintchi no longer run in debug mode. It can be switched on under DEBUG in the settings.
+- TamaEmu: Hexagontchi no longer starts in debug mode. A ROM that has it gets the fix when saved again.
+
 ## 1.7.6 (2026-11-20)
 
 New:

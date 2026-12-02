@@ -1,5 +1,5 @@
 // 1.7.6 SAVE_PACK_ASK + DETECT_TAG: a big P's save of another firmware version (reset vector unknown) into a ROM:
-// shown as P's, the Studio asks to pack, after yes saving works. node test/ui_savepack_test.js <paradise.bin> <ps.sav> <out>
+// shown as P's, the Studio asks to pack, after yes saving works (1.7.7 MAIN_FAR: fits unpacked, no question). node test/ui_savepack_test.js <paradise.bin> <ps.sav> <out>
 const { chromium } = require('playwright');
 const fs = require('fs'), path = require('path');
 (async () => {
@@ -23,10 +23,14 @@ const fs = require('fs'), path = require('path');
   let bad = 0; const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) bad++; };
   const st = await page.textContent('#saveStat');
   ok(/P's/.test(st), 'status names P\'s: ' + st);
-  ok(dialogs.some((d) => /only fits packed/.test(d)), 'asked to pack: ' + dialogs.join(' | '));
+  // 1.7.7 MAIN_FAR: the last blocks go behind the Paradise's save, the firmware stays unpacked: no question
+  const E = require(path.resolve(__dirname, '../src/emu.js'));
+  if (E.MAIN_FAR) ok(!dialogs.some((d) => /packed/.test(d)), 'not asked to pack: ' + dialogs.join(' | '));
+  else ok(dialogs.some((d) => /only fits packed/.test(d)), 'asked to pack: ' + dialogs.join(' | '));
   const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 180000 }), page.click('#btnSave')]);
   const romOut = out + '/rom_out.bin'; await dl.saveAs(romOut);
   ok(fs.statSync(romOut).size === 16 << 20, 'ROM saved');
+  if (E.MAIN_FAR) { const r = new Uint8Array(fs.readFileSync(romOut)), c = E.extraCfg(r, 0xA0000, r.length); const nz = c && c.lzOff ? E.lzCount(r, c.lzOff) : 0; ok(c && c.farK && nz <= E.PACK_FEW, 'last blocks at 0x' + (c && c.farOff || 0).toString(16) + ', ' + nz + ' rarely read blocks packed'); }
   ok(!errors.length, 'no page errors ' + errors.join(' '));
   await browser.close(); process.exit(bad ? 1 : 0);
 })();

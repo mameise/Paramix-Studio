@@ -46,7 +46,8 @@ const enc = (s) => new TextEncoder().encode(s);
   await page.goto('file://' + path.resolve(__dirname, '../dist/ParamixStudio.html'));
   await page.click('[data-lang="de"]').catch(() => {});
   await page.click('#btnDevice');
-  if ((await page.$$eval('#visEd option', (o) => o.length)) !== 6) fail('six editions');
+  // 1.7.7 VISIT_NEON_UI: Neon Planets is the seventh
+  if ((await page.$$eval('#visEd option', (o) => o.length)) !== 7) fail('seven editions');
   await page.selectOption('#visEd', 'glacier');
   await page.click('#btnVis');
   await page.waitForFunction(() => /Glacier/.test(document.getElementById('visStat').textContent));

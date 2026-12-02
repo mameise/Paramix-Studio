@@ -51,11 +51,11 @@ static const uint16_t PAL_BG[BG_N] = { 0xFFFF, 0xAE66, 0x9DE1, 0xB79A, 0xFD80, 0
 static const char *const BG_DE[BG_N] = { "Weiss", "Gruen", "GB-Gruen", "Mint", "Amber", "Blau", "Dunkelgruen", "Tuerkis", "Gelb", "Orange", "Rosa", "Lila", "Schwarz", "Rot" };
 static const char *const BG_EN[BG_N] = { "White", "Green", "GB green", "Mint", "Amber", "Blue", "Dark green", "Turquoise", "Yellow", "Orange", "Pink", "Purple", "Black", "Red" };
 #ifdef BL_PWM
-static const T7Set SET_DEF = { 1, 0, 90, 70, 0, 0, 0, 3, 3, 1, 2, 1, 0xFF, 3, 3, 5, PW_DEF, 0xFF, 0xFF, 0xFF };
+static const T7Set SET_DEF = { 1, 0, 90, 70, 0, 0, 0, 3, 3, 1, 2, 1, 0xFF, 3, 3, 5, PW_DEF, 0xFF, 0xFF, 0xFF CW_INIT };
 #else
-static const T7Set SET_DEF = { 1, 0, 90, 70, 0, 0, 0, 3, 3, 1, 2, 1, 0xFF, 1, 2, 5, PW_DEF, 0xFF, 0xFF, 0xFF };
+static const T7Set SET_DEF = { 1, 0, 90, 70, 0, 0, 0, 3, 3, 1, 2, 1, 0xFF, 1, 2, 5, PW_DEF, 0xFF, 0xFF, 0xFF CW_INIT };
 #endif
-T7Set g_set = { 1, 0, 90, 70, 0, 0, 0, 3, 3, 1, 2, 1, 0xFF, 1, 2, 5, PW_DEF, 0xFF, 0xFF, 0xFF };
+T7Set g_set = { 1, 0, 90, 70, 0, 0, 0, 3, 3, 1, 2, 1, 0xFF, 1, 2, 5, PW_DEF, 0xFF, 0xFF, 0xFF CW_INIT };
 static int g_lang;                                /* 0 German, 1 English */
 static int g_dimp;                                /* dimmed: colours at this percent, 0 = normal */
 int app_lang(void) { return g_lang; }
@@ -150,10 +150,22 @@ static void num(char *o, int v, const char *unit)   /* "25%" or "Aus" for 0 */
   o[n] = 0;
 }
 /* Menu: page 0 = settings, page 1 = figures */
+#if defined(AUTO_CARE) && defined(CARE_WIN)
+#include "../../../emu/src/emu/carewin.h"
+#define MENU_SMALL __attribute__((minsize))   /* CARE_WIN: the menu code compact, room in the PRAM (not drawn per frame) */
+#else
+#define MENU_SMALL
+#endif
 static int g_page;
 enum { M_FIG, M_BG, M_INK, M_G1, M_G2, M_SIZE, M_PIX, M_GRID, M_PVIS, M_GHOST, M_SND, M_BL, M_LIGHT, M_DIM, M_OFF, M_SYNC,
 #ifdef T7_CARE
   M_GP, M_CARE,
+#ifdef AUTO_CARE
+  M_AUTO,
+#ifdef CARE_WIN
+  M_ADAYS, M_AFROM, M_ATO,
+#endif
+#endif
 #endif
   M_LANG,
 #if defined(T7_PW) && !defined(T7_FIXED)
@@ -171,7 +183,7 @@ enum { M_FIG, M_BG, M_INK, M_G1, M_G2, M_SIZE, M_PIX, M_GRID, M_PVIS, M_GHOST, M
   M_N };
 static int g_items[M_N], g_nitems;
 #define ROWS 7
-static void menu_items(void)
+MENU_SMALL static void menu_items(void)
 {
   g_nitems = 0;
 #ifdef BAT_SHOW
@@ -184,6 +196,9 @@ static void menu_items(void)
 #endif
 #ifndef BL_PWM
     if (k == M_BL) continue;
+#endif
+#if defined(T7_CARE) && defined(AUTO_CARE) && defined(CARE_WIN)
+    if ((k == M_ADAYS || k == M_AFROM || k == M_ATO) && g_set.r4 != 2u) continue;   /* the schedule only with ZEITPLAN */
 #endif
     if (k != M_DIM || app_dim_ms()) g_items[g_nitems++] = k;   /* dim level only when dimming */
   }
@@ -205,7 +220,7 @@ static void gp_set(uint32_t n)
 }
 #endif
 static const char *onoff(int v) { return v ? tr("Ein", "On") : tr("Aus", "Off"); }
-static void item_text(int it, const char **label, char *val)
+MENU_SMALL static void item_text(int it, const char **label, char *val)
 {
   static const char *const tDE[T7_T_N] = { "10 s", "20 s", "30 s", "1 Min", "2 Min", "5 Min", "10 Min" }, *const tEN[T7_T_N] = { "10 s", "20 s", "30 s", "1 min", "2 min", "5 min", "10 min" };
   const char *const *tt = g_lang ? tEN : tDE, *never = tr("Nie", "Never");
@@ -238,6 +253,16 @@ static void item_text(int it, const char **label, char *val)
 #ifdef T7_CARE
   case M_GP: { uint32_t v = gp_get(); char t[8]; int n = 0; do { t[n++] = (char)('0' + v % 10u); v /= 10u; } while (v); int j = 0; while (n) val[j++] = t[--n]; val[j++] = 'p'; val[j] = 0; } *label = "Gotchi Points"; break;
   case M_CARE: *label = tr("Pflege voll", "Full care"); if (g_cared) { val[0] = 'O'; val[1] = 'K'; val[2] = 0; } break;
+#ifdef AUTO_CARE
+#ifdef CARE_WIN
+  case M_AUTO: *label = tr("Autopflege", "Auto care"); b = g_set.r4 == 2u ? tr("Zeitplan", "Schedule") : onoff(g_set.r4 == 1u); break;
+  case M_ADAYS: *label = tr(" Tage", " Days"); cw_dname(val, g_set.acd, g_lang); break;
+  case M_AFROM: *label = tr(" von", " from"); cw_hh(val, cw_from(g_set.afrom)); break;
+  case M_ATO: *label = tr(" bis", " until"); cw_hh(val, cw_to(g_set.ato)); break;
+#else
+  case M_AUTO: *label = tr("Autopflege", "Auto care"); b = onoff(g_set.r4 == 1u); break;
+#endif
+#endif
 #endif
 #ifdef BAT_SHOW
   case M_BAT: *label = tr("Batterie", "Battery"); plat_bat(val); break;
@@ -258,7 +283,7 @@ static void item_text(int it, const char **label, char *val)
   }
   if (b) { int n = 0; while (b[n] && n < 15) { val[n] = b[n]; n++; } val[n] = 0; }
 }
-static void menu_build(void)
+MENU_SMALL static void menu_build(void)
 {
   for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) g_txt[y][x] = 0;
   int n = g_page ? (int)g_cfg->nfig + 1 : g_nitems;
@@ -306,13 +331,60 @@ static void fig_choose(int i, uint32_t now)
   fig_insert(-1);
   if (i >= 0) { g_fig_next = i; g_fig_at = now + 2500u; }
 }
+#if defined(T7_CARE) && defined(T7_CARE_ALL)
+/* 1.7.7 test9 T7_CARE_ALL: poop and illness too, found in the PC run with the game's own toilet and medicine. Poop:
+ * the count (Tama-Go 0x39D, Friends 0x13D, the block of the clock second 0x396 / 0x136) and the count the room is
+ * drawn with (0x182 / 0x180), without it the poop stays on the screen. Illness: Tama-Go 0x314 (doses still needed) and
+ * the sick time 0x3AA..0x3AD, as the medicine clears them; Friends 0x313. */
+static void care_more(void)
+{
+  int fr = t7_is_friends();
+  uint16_t pp = fr ? 0x13D : 0x39D;
+  if (t7_ram_read(pp)) { uint16_t dr = fr ? 0x180 : 0x182; t7_ram_write(pp, 0); if (t7_ram_read(dr) <= 8u) t7_ram_write(dr, 0); }   /* at most 8 piles */
+  if (fr) { if (t7_ram_read(0x313)) t7_ram_write(0x313, 0); }
+  else if (t7_ram_read(0x314)) { t7_ram_write(0x314, 0); for (uint16_t a = 0x3AA; a <= 0x3AD; a++) t7_ram_write(a, 0); }
+}
+#endif
+#if defined(T7_CARE) && defined(T7_CALL_CARE)
+/* 1.7.7 T7_CALL_CARE: each reason for a call has its own timer; the bell stays on while one runs (about 15 min, then a
+ * care miss), even when the reason is gone. The call without a reason (wants discipline) only ends this way. The cells
+ * are the ones the game clears itself when all calls end (Tama-Go 0x3B0 0x3B1 0x3B2 0x3B4 0x3B5 0x3B6, Friends
+ * 0x150..0x155, same routine in both ROMs). Discipline is not touched; the reason bits (0x3B8) stay. */
+static void care_calls(void)
+{
+  static const uint16_t go[6] = { 0x3B0, 0x3B1, 0x3B2, 0x3B4, 0x3B5, 0x3B6 };
+  int fr = t7_is_friends();
+  for (int i = 0; i < 6; i++) { uint16_t a = fr ? (uint16_t)(0x150 + i) : go[i]; if (t7_ram_read(a)) t7_ram_write(a, 0); }
+}
+#endif
+#if defined(T7_CARE) && defined(AUTO_CARE)
+#ifdef CARE_WIN
+/* CARE_WIN: AUTO CARE active now (on, or on a schedule inside the window; local time of the Paradise) */
+__attribute__((noinline, minsize)) static int care_now(void) { return cw_active(g_set.r4, g_para_time ? g_para_time + (plat_rtc() - g_para_cnt) : 0u, g_set.acd, g_set.afrom, g_set.ato); }
+#else
+static int care_now(void) { return g_set.r4 == 1u; }
+#endif
+#endif
 void app_tick(uint32_t now)
 {
+#if defined(T7_CARE) && defined(AUTO_CARE)
+  /* 1.7.7 AUTO_CARE: hunger and happy (0..5 hearts) full every 2 s while switched on */
+  { static uint32_t at; if (care_now() && !g_menu && now - at >= 2000u) { at = now;
+      if (t7_ram_read(0x326) < 5u) t7_ram_write(0x326, 5); if (t7_ram_read(0x327) < 5u) t7_ram_write(0x327, 5);
+#ifdef T7_CARE_ALL
+      care_more();
+#endif
+    }
+#ifdef T7_CALL_CARE
+    { static uint32_t ct; if (now - ct >= 250u) { ct = now; if (care_now() && !g_menu) care_calls(); } }   /* 4 times a second: the bell does not stay */
+#endif
+  }
+#endif
   if (g_fig_next >= 0 && (int32_t)(now - g_fig_at) >= 0) { fig_insert(g_fig_next); g_fig_next = -2; }
 }
 
 static int g_dirty_set;
-static void change(int it)
+MENU_SMALL static void change(int it)
 {
   switch (it) {
   case M_BG: g_set.bg = (uint8_t)((g_set.bg + 1) % BG_N); break;
@@ -353,7 +425,25 @@ static void change(int it)
   case M_LANG: g_set.lang = (uint8_t)(g_lang ^ 1); break;
 #ifdef T7_CARE
   case M_GP: { uint32_t v = gp_get(); if (hw_num_edit("GOTCHI POINTS", &v, 6, 999999u, g_lang)) gp_set(v); } break;
+#ifdef T7_CARE_ALL
+#ifdef T7_CALL_CARE
+  case M_CARE: t7_ram_write(0x326, 5); t7_ram_write(0x327, 5); care_more(); care_calls(); g_cared = 1; break;
+#else
+  case M_CARE: t7_ram_write(0x326, 5); t7_ram_write(0x327, 5); care_more(); g_cared = 1; break;
+#endif
+#else
   case M_CARE: t7_ram_write(0x326, 5); t7_ram_write(0x327, 5); g_cared = 1; break;
+#endif
+#ifdef AUTO_CARE
+#ifdef CARE_WIN
+  case M_AUTO: g_set.r4 = g_set.r4 == 1u ? 2u : g_set.r4 == 2u ? 0u : 1u; break;   /* CARE_WIN: off, on, schedule */
+  case M_ADAYS: g_set.acd = cw_days_next(g_set.acd); break;
+  case M_AFROM: g_set.afrom = cw_from_next(g_set.afrom); break;
+  case M_ATO: g_set.ato = cw_to_next(g_set.ato); break;
+#else
+  case M_AUTO: g_set.r4 = g_set.r4 == 1u ? 0u : 1u; break;   /* 1.7.7 AUTO_CARE: r4 1 = on (older settings 0xFF: off) */
+#endif
+#endif
 #endif
   }
   g_dirty_set = 1;
@@ -553,6 +643,9 @@ int app_bell(void)
 {
   uint8_t ic[T7_ICON_COUNT];
   t7_get_icons(ic);
+#if defined(T7_CARE) && defined(AUTO_CARE) && defined(T7_CALL_CARE)
+  if (ic[9] && care_now() && !g_menu) return 0;   /* AUTO CARE handles the call: no wake-up */
+#endif
   return ic[9] != 0;
 }
 /* Full screen message (start up, catching up the time) with a bar */

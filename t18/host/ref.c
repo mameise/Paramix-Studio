@@ -15,6 +15,11 @@ void t18_flash_prog(uint32_t a, uint8_t b) { g_flash[a & 0x7FFFFF] &= b; }
 void t18_flash_erase(uint32_t a, uint32_t size) { memset(g_flash + (a & 0x7FFFFF), 0xFF, size); }
 
 static tg18_t *T;
+#ifdef T18_TONE_EV
+/* test37: the core's tone events (TEV=1: printed with the game ms) */
+static uint64_t tev_c0; static uint32_t tev_last = 0xFFFFFFFFu;
+void t18_tone_ev(uint64_t cyc, uint32_t hz) { if (hz == tev_last) return; tev_last = hz; if (getenv("TEV")) fprintf(stderr, "ev %.2f %u\n", (double)(cyc - tev_c0) / 96000.0, hz); }
+#endif
 #ifdef T18_PROF
 static uint32_t *g_armh; static int g_profon;
 static FILE *g_tr; static uint64_t g_trend, g_trbeg;
@@ -359,6 +364,35 @@ int main(int argc, char **argv)
             for (double t = 0; t < ms; t += st) { m_run_ms(st); char fn[200]; snprintf(fn, sizeof fn, "%s%03d.raw", a, k2++); m_shot(fn); }
             if (getenv("STALE") && m_on && m_len) { int n = 0; uint32_t rows = m_len / 256u; if (rows > 128) rows = 128; for (uint32_t y = 0; y < rows; y++) if (memcmp(m_panel[y], m_row(m_src + y * 256u), 256)) n++; fprintf(stderr, "stale rows at the end of %s: %d\n", a, n); } }
 #endif
+        else if (!strcmp(cmd, "lat")) {   /* lat <keys> [hold ms]: ms from the key change until the picture changes (2 ms steps), for press and release */
+            int m = 0; for (char *p = a; *p; p++) m |= *p == 'A' ? 1 : *p == 'B' ? 2 : *p == 'C' ? 4 : 0;
+            double hold = 150; sscanf(l, "%*s %*s %lf", &hold);
+#ifdef T18_PROF
+            if (getenv("LPROF")) { if (!g_armh) g_armh = calloc(1 << 22, 4); g_profon = 1; }
+#endif
+            for (int ph = 0; ph < 2; ph++) { uint32_t h0 = 0; { const uint16_t *pp = tg18_picture(T); for (int i = 0; i < 128 * 128; i++) h0 = h0 * 31u + pp[i]; }
+                tg18_set_buttons(T, ph ? 0 : m); int t; uint32_t h = h0;
+                for (t = 0; t < 3000; t += 2) { tg18_run_us(T, 2000); h = 0; const uint16_t *pp = tg18_picture(T); for (int i = 0; i < 128 * 128; i++) h = h * 31u + pp[i]; if (h != h0) break; }
+                fprintf(stderr, "lat %s %s %d ms\n", a, ph ? "up" : "down", t + 2);
+#ifdef T18_PROF
+                if (!ph && g_profon) { g_profon = 0; FILE *o = fopen("armprof.bin", "wb"); fwrite(g_armh, 4, 1 << 22, o); fclose(o); }
+#endif
+                if (!ph) { double rest = hold - (t + 2); if (rest > 0) tg18_run_us(T, (uint32_t)(rest * 1000)); }
+                else tg18_run_us(T, 800000); }
+#ifdef T18_PROF
+            if (g_profon) { g_profon = 0; FILE *o = fopen("armprof.bin", "wb"); fwrite(g_armh, 4, 1 << 22, o); fclose(o); }
+#endif
+            }
+        else if (!strcmp(cmd, "pdur")) {   /* pdur <ms>: picture changes (time ms, hash) in 4 ms steps, from the picture itself */
+            double ms = atof(a); uint32_t hl = 0;
+            for (uint32_t t = 0; t < (uint32_t)ms; t += 4) { tg18_run_us(T, 4000); uint32_t h = 0; const uint16_t *pp = tg18_picture(T); for (int i = 0; i < 128 * 128; i++) h = h * 31u + pp[i];
+                if (h != hl) { fprintf(stderr, "pd %u %08x\n", t, h); hl = h; } } }
+        else if (!strcmp(cmd, "tonelog")) {   /* tonelog <ms>: tone changes in 1 ms steps (time ms, hz) and every 4 ms as the device samples (test37) */
+            uint32_t last = 0xFFFFFFFFu, last4 = 0xFFFFFFFFu; int n1 = 0, n4 = 0; static uint32_t t0;
+            for (int i = 0; i < atoi(a); i++) { tg18_run_us(T, 1000); uint32_t hz = tg18_tone_hz(T);
+                if (hz != last) { last = hz; n1++; fprintf(stderr, "tone %u %u\n", t0 + i, hz); }
+                if ((i & 3) == 3 && hz != last4) { last4 = hz; n4++; } }
+            t0 += atoi(a); fprintf(stderr, "tonelog changes 1ms %d 4ms %d\n", n1, n4); }
         else if (!strcmp(cmd, "press")) {
             int m = 0; for (char *p = a; *p; p++) m |= *p == 'A' ? 1 : *p == 'B' ? 2 : *p == 'C' ? 4 : 0;
             double ms = 150; sscanf(l, "%*s %*s %lf", &ms);

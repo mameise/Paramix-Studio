@@ -4,8 +4,14 @@
 @ (offset 0xF04) says which tables the field slots use: 0 = the original ones, 1 = the
 @ alternative ones (Land, Water, Sky on Tropical/Glacier, Sky in slot 1 on Jade Forest).
 @ Version 7: a second byte (0xF05), written only by the Paramix menu when it starts a field,
-@ picks the games of the lab: 0 = the firmware's own, 1 = Land/Water/Sky, 2 = Jade Forest.
+@ retains the starting game family for the care menu. Lab cards select their own variant.
 .syntax unified
+.ifndef SIX_PL2
+.set SIX_PL2, 1                   @ 1.7.7 SIX_PL2 (ParaLab 0.2.186 six-field fixes), 0 = as test22
+.endif
+.ifndef SIX_PL3
+.set SIX_PL3, 1                   @ 1.7.7 SIX_PL3 (ParaLab 0.2.189 six-field fixes), 0 = as test29
+.endif
 .thumb
 .text
 .global _start
@@ -144,8 +150,43 @@ six_pmap:
   ldr r12,[r12]
   bx r12
 .ltorg
+.if SIX_PL3
+@ 1.7.7 SIX_PL3 (ParaLab 0.2.189 by ZW Cai, GPLv3): the native toy navigation tests one of the three bits at
+@ settings+0x85. A six-field cursor uses the other bank's copy for positions 3 through 5.
+.org 0x168
+.thumb_func
+toy_field_bit:
+  cmp r0,#3
+  blo 2f
+  cmp r0,#6
+  bhs 2f
+  ldr r1,=0x18014184
+  ldr r1,[r1]
+  ldrb r1,[r1,#0x33]
+  cmp r1,#6
+  bne 2f
+  subs r0,#3
+  ldr r1,=0x18001AF3        @ Gen3 settings+0xF0B, DNA stash marker
+  ldrb r2,[r1]
+  cmp r2,#0x5A
+  bne 1f
+  ldrb r1,[r1,#0x61]        @ Gen3 stash begins at 0xF0C, followed by 96 data bytes
+  lsr r0,r1,r0
+  and r0,r0,#1
+  bx lr
+1:movs r0,#0
+  bx lr
+2:ldr r1,=0x10018359
+  bx r1
+.ltorg
+.endif
 .org 0x1b0
 w_pmap:  .word 0, 0, 0xFFFFFFFF   @ original function, field byte, row per slot (bytes)
+.if SIX_PL3
+.org 0x1bc
+shiro_resume:
+  .inst.w 0xf781bf5e          @ b.w 0x1008007C, resume the leaf routine without modifying LR
+.endif
 .org 0x1c0
 w_bg:    .word 0, 0, 0            @ original table, alternative table, mode
 w_child: .word 0, 0, 0            @ original list, alternative list, stack offset of the index
@@ -155,9 +196,91 @@ w_child: .word 0, 0, 0            @ original list, alternative list, stack offse
 t_bg:        .space 0x140         @ alternative background table
 t_child:     .space 8             @ 0x340 alternative child list
 t_child_o:   .space 8             @ 0x348 original child list (when it is built from code)
+.if SIX_PL2
+@ 1.7.7 SIX_PL2: fixes from ParaLab 0.2.186 by ZW Cai (GPLv3). Same code, the scene helpers lie lower
+@ (0x6A0..0x708) because our egg hunt pictures (huntBg) already use 0x710..0x740.
+.org 0x350
+@ Both collision paths compare against 3 in Tropical/Glacier. Catching Poop
+@ stores its vacuum as cell 1, so translate it only for those comparisons.
+.thumb_func
+six_poop_pickup:
+  bfc r0,#9,#23
+  cmp r0,#1
+  bne 1f
+  push {r1}
+  ldr r1,=0x18001ae9
+  ldrb r1,[r1]
+  lsls r1,#24
+  it mi
+  movmi r0,#3
+  pop {r1}
+1:bx lr
+.ltorg
+.org 0x36C
+@ Only Glacier uses snow. Water occupies the same native slot in the second set.
+.thumb_func
+six_weather_field:
+  ldr r0,=0x18001AE8
+  ldrb r0,[r0]
+  cmp r0,#0
+  ite eq
+  ldrsbeq r0,[sp,#0x1f]
+  movne r0,#0
+  bx lr
+.ltorg
+.endif
 .org 0x380
 t_sites:     .space 0x180         @ up to 31 sites x 12 bytes, ends with 0
+.if SIX_PL2
+t_more:      .space 0x1A0         @ 0x500: more alternative tables (up to the scene helpers)
+.org 0x6A0
+t_egg:       .space 8             @ egg cutscene pictures (EGG_CUTSCENE)
+@ The time-out animation has its own table, separate from the game's intro.
+.thumb_func
+six_dust_result:
+  ldr r1,=0x10095748
+  ldr r3,=0x18001AE9
+  ldrb r3,[r3]
+  lsls r3,#24
+  bpl 1f
+  adr r1,t_dust_result
+1:bx lr
+.ltorg
+.org 0x6C0
+t_dust_result: .space 8
+.org 0x6C8
+@ Shirotamas uses its own table, separate from WALKING.
+.thumb_func
+six_shiro_r0:
+  push {r1}
+  ldr r0,=0x1009474A
+  ldr r1,=0x18001AE8
+  ldrb r1,[r1]
+  cbz r1,1f
+  adr r0,t_shiro
+1:pop {r1}
+.if SIX_PL3
+  b shiro_resume              @ the r0 site lies in a leaf routine: its LR is the caller's
+.else
+  bx lr
+.endif
+.org 0x6D8
+.thumb_func
+six_shiro_r1:
+  push {r0}
+  ldr r1,=0x1009474A
+  ldr r0,=0x18001AE8
+  ldrb r0,[r0]
+  cbz r0,1f
+  adr r1,t_shiro
+1:pop {r0}
+  bx lr
+.ltorg
+.org 0x6F0
+t_shiro: .space 24
+.else
 t_more:      .space 0x300         @ 0x500: more alternative tables
+.endif
 .org 0x800
 
 @ ---------------------------------------------------------------- field menu (version 6)
@@ -196,20 +319,16 @@ six_fbuild:
   blt 8f
   ldr r1,[r5,#4]
   ldrsb r1,[r1]               @ field slot
-  ldrb r2,[r5,#0x17]
-  ldrb r2,[r6,r2]
-  lsls r2,r2,#31
-  beq 2f
-  @ adult: slots 0..2 of the current set
-  movs r0,#0
-  strb r0,[r4]
-  movs r0,#1
-  strb r0,[r4,#1]
-  movs r0,#2
-  strb r0,[r4,#2]
-  movs r7,#3
-  mov r0,r1
-  b 6f
+  @ The vanilla Fields scene also uses bit 0 to block an adult from
+  @ confirming a move. It is local to the menu object, not the Tama's stage.
+  ldrb r3,[r5,#0x17]
+  ldrb r2,[r6,r3]
+  bic r2,r2,#1
+  strb r2,[r6,r3]
+  b 2f
+  .rept 7                      @ keep the addresses used by installed helpers
+  nop
+  .endr
 2:ldr r2,=_start
   ldr r2,[r2,#8]
   ldrsb r2,[r2]               @ current set
@@ -345,43 +464,56 @@ six_fprev:
 .ltorg
 
 @ ---------------------------------------------------------------- games per start field (version 7)
-@ The Paramix menu writes the family byte (settings 0xF05) when it starts a field. In the scenes
-@ listed at gm_sc the lab games then use other pictures: every changed place in the firmware
-@ calls six_imm, which looks up the return address in the site list and puts the value of the
-@ family into the register (for "add rd, rn, #imm" the value is added to rn). The lab card list
-@ steps through the cards of the family (six_cnext, six_cprev).
+@ Lab cards carry the native slot (low three bits) and the resource variant
+@ (bit 3). Bit 7 of Paramix's own game-family byte tracks the selected variant
+@ through difficulty selection, play and results. Opening a fresh list clears it.
 .org 0x980
-w_gm:    .word 0                  @ 0x00 site list: return address, value 0, 1, 2, rd, rn (0xFF none), flags (bit 0: any scene), 20 bytes, ends with 0
-         .word 0                  @ 0x04 family byte (RAM)
+w_gm:    .word 0                  @ 0x00 site list: return address, value 0, 1, 2, rd, rn (0xFF none), flags (bit 0: care menu)
+         .word 0                  @ 0x04 game-family byte (RAM)
          .word 0                  @ 0x08 scene variable (RAM: u16 now, u16 next)
-gm_sc:   .space 12                @ 0x0C scenes where the family counts (bytes, 0 = end)
-gm_seq:  .space 16                @ 0x18 lab cards in order for family 1 and 2 (8 bytes each, 0xFF = end)
+gm_sc:   .space 12                 @ 0x0C Lab scenes where the selected variant applies
+gm_seq:  .space 10                 @ 0x18 ordered Lab cards
 .org 0x9B0
-  .word six_imm, six_cnext, six_cprev
+  .word six_imm, six_cnext, six_cprev, six_lab_open
 
-@ r0 = family in a listed scene, else 0. Uses r1-r3.
+@ r0 = selected Lab variant in a Lab scene, else 0. Uses r1-r3.
 gm_fam:
   push {r4,lr}
   ldr r3,=w_gm
   ldr r0,[r3,#4]
-  cbz r0,8f
   ldrb r0,[r0]
-  cmp r0,#3
-  bhs 8f
-  cbz r0,9f
+  lsrs r0,r0,#7
+  beq 9f
   ldr r1,[r3,#8]
   ldrh r2,[r1]
   ldrh r1,[r1,#2]
   adds r3,#0x0C
+  movs r12,#12
 1:ldrb r4,[r3],#1
-  cbz r4,8f
   cmp r4,r2
   beq 9f
   cmp r4,r1
   beq 9f
-  b 1b
-8:movs r0,#0
+  subs r12,#1
+  bne 1b
+  movs r0,#0
 9:pop {r4,pc}
+
+.thumb_func
+six_lab_open:
+  push {r1-r3}
+  ldr r1,=w_gm
+  ldr r2,[r1,#8]
+  ldrh r2,[r2]
+  cmp r2,#44
+  bne 1f
+  ldr r1,[r1,#4]
+  ldrb r2,[r1]
+  bic r2,r2,#0x80
+  strb r2,[r1]
+1:pop {r1-r3}
+  ldr r12,=0x1007BD19
+  bx r12                        @ displaced call in the Lab menu constructor
 
 @ Replaces a movw/mov.w/addw (bl) or a movw/movt pair (bl + nop). Keeps every other register and the flags.
 .thumb_func
@@ -404,6 +536,7 @@ six_imm:
   ldr r0,=w_gm
   ldr r0,[r0,#4]
   ldrb r0,[r0]
+  bic r0,r0,#0x80
   cmp r0,#3
   it hs
   movhs r0,#0
@@ -421,59 +554,208 @@ six_imm:
   pop {r0-r12}
   bx lr
 
-@ r2 = menu object. Replaces "ldrh.w r1,[r2,#126]" before the card number goes up (+1) or down (-1):
-@ r1 = next card - 1 or previous card + 1 in the order of the family (as before without a family).
-.macro CARD dir
-  push {r0,r2-r5,lr}
-  mrs r4,apsr
-  ldrh r5,[r2,#126]
-  bl gm_fam
-  mov r1,r5
-  cbz r0,9f
-  ldr r3,=gm_seq-8
-  add r3,r3,r0,lsl #3
-  movs r2,#0
-1:ldrb r0,[r3,r2]
-  cmp r0,#0xFF
-  beq 9f
-  cmp r0,r5
-  beq 2f
-  adds r2,#1
-  cmp r2,#8
-  blo 1b
-  b 9f
-.if \dir > 0
-2:adds r2,#1
-  ldrb r0,[r3,r2]
-  cmp r2,#8
-  it hs
-  movhs r0,#0xFF
-  cmp r0,#0xFF
-  it eq
-  ldrbeq r0,[r3]
-  subs r1,r0,#1
-.else
-2:cbnz r2,3f
-4:ldrb r0,[r3,r2]
-  cmp r0,#0xFF
-  beq 5f
-  adds r2,#1
-  cmp r2,#8
-  blo 4b
-5:
-3:subs r2,#1
-  ldrb r0,[r3,r2]
-  adds r1,r0,#1
-.endif
-9:msr APSR_nzcvq,r4
-  pop {r0,r2-r5,pc}
-.endm
+@ The native handler adds or subtracts one from our return value and stores
+@ the slot. The same ten-card order wraps in both directions.
 .thumb_func
 six_cnext:
-  CARD 1
+  push {r0,r2-r6,lr}
+  mrs r4,apsr
+  movs r6,#1
+  b gm_step
 .thumb_func
 six_cprev:
-  CARD -1
+  push {r0,r2-r6,lr}
+  mrs r4,apsr
+  movs r6,#1
+  rsbs r6,r6,#0
+gm_step:
+  ldrh r1,[r2,#126]
+  ldr r3,=w_gm
+  ldr r5,[r3,#4]
+  ldrb r0,[r5]
+  lsrs r0,r0,#7
+  orr r1,r1,r0,lsl #3
+  adds r3,#0x18
+  movs r2,#0
+1:ldrb r0,[r3,r2]
+  cmp r0,r1
+  beq 2f
+  adds r2,#1
+  cmp r2,#10
+  blo 1b
+  movs r2,#0
+2:adds r2,r2,r6
+  it mi
+  movmi r2,#9
+  cmp r2,#10
+  it eq
+  moveq r2,#0
+  ldrb r0,[r3,r2]
+  ldrb r1,[r5]
+  lsrs r2,r0,#3
+  bfi r1,r2,#7,#1
+  strb r1,[r5]
+  and r1,r0,#7
+  subs r1,r1,r6
+  msr APSR_nzcvq,r4
+  pop {r0,r2-r6,pc}
+.ltorg
+
+.if SIX_PL2
+@ Catching Poop uses two cells: normal poop and the special pickup. The
+@ shared obstacle schedule uses fruit cells 0..2 and special pickup 3.
+.org 0xAC8
+.thumb_func
+six_poop_spawn:
+  movw r2,#0x1ae9
+  movt r2,#0x1800
+  ldrb r2,[r2]
+  b poop_cell
+.endif
+
+@ Outdoor toy placement. The scene indexes six destinations using the first
+@ three native list entries twice. Native rendering and writes still get slots 0..2.
+.org 0xAD4
+  .word toy_fields, toy_slot_r0, toy_slot_r1, toy_preview, toy_conflicts, toy_remove, toy_place
+
+.if SIX_PL2
+.org 0xAF0
+poop_cell:
+  lsls r2,#24
+  bpl 1f
+  adds r1,#1
+  lsrs r1,#2
+1:ldr r2,=0x1006a9b9
+  bx r2
+.ltorg
+.endif
+
+@ Clean Poop uses the same six-field unlock point as the expanded Fields menu.
+@ Keep the three physical slots in the native list, starting at the current
+@ slot. Below level 4, use the game's original unlock rules.
+.org 0xB00
+.thumb_func
+clean_field_list:
+  ldr r1,=0x18000BE8
+  ldrb r2,[r1,#0x84]
+  and r2,r2,#15
+  cmp r2,#4
+  blo 1f
+  movs r2,#0
+  strb r2,[r0]
+  movs r2,#1
+  strb r2,[r0,#1]
+  movs r2,#2
+  strb r2,[r0,#2]
+  movs r2,#3
+  strb r2,[r0,#3]
+  ldrb r1,[r1,#0x1EF]
+  strb r1,[r0,#4]
+  bx lr
+1:ldr r3,=0x100167D9
+  bx r3
+.ltorg
+.org 0xB40
+.thumb_func
+toy_fields:
+  ldr r1,=0x18000BE8
+  ldrb r2,[r1,#0x84]
+  and r2,r2,#15
+  cmp r2,#4
+  blo 1f
+.if SIX_PL3
+  ldr r2,=0x06020100          @ SIX_PL3: one word (room for the fixes below)
+  str r2,[r0]
+.else
+  movw r2,#0x0100
+  strh r2,[r0]
+  movw r2,#0x0602
+  strh r2,[r0,#2]
+.endif
+  ldrb r2,[r1,#0x1EF]
+  strb r2,[r0,#4]
+  bx lr
+1:ldr r1,=0x100167D9
+  bx r1
+
+.thumb_func
+toy_slot_r0:
+.if SIX_PL3
+  @ SIX_PL3: only the cursor positions 3..5 of this object map back to 0..2, the flags stay
+  push {r1,r2}
+  mrs r2,apsr
+  ldr r1,=0x18014184
+  ldr r1,[r1]
+  adds r1,#3
+  subs r1,r0,r1
+  cmp r1,#2
+  it ls
+  subls r0,r0,#3
+  msr apsr_nzcvq,r2
+  pop {r1,r2}
+.else
+  ldr r12,=0x18014184
+  ldr r12,[r12]
+  adds r12,#3
+  cmp r0,r12
+  it hs
+  subhs r0,r0,#3
+.endif
+  ldrsb r0,[r0,#0x30]
+  bx lr
+
+.thumb_func
+toy_slot_r1:
+  push {r0,lr}
+  mov r0,r1
+  bl toy_slot_r0
+  mov r1,r0
+  pop {r0,pc}
+
+.thumb_func
+toy_preview:
+  ldr r12,=0x10070301
+  b toy_in_bank
+.thumb_func
+toy_conflicts:
+  ldr r12,=0x1006D805
+  b toy_in_bank
+.thumb_func
+toy_remove:
+  ldr r12,=0x10083D55
+  b toy_in_bank
+.thumb_func
+toy_place:
+  ldr r12,=0x10083B95
+@ Swap the live settings and stash only for the native operation. After
+@ restoring the original bank, changed toy records remain in the stash.
+toy_in_bank:
+  push {r4-r6,lr}
+  mov r6,r12
+  ldr r4,=0x18014184
+  ldr r4,[r4]
+  ldrb r5,[r4,#0x33]
+  cmp r5,#6
+  bne 2f
+  ldr r5,[r4,#0x38]
+  cmp r5,#3
+  blo 2f
+.if SIX_PL3
+  cmp r5,#6                   @ SIX_PL3: only positions 3..5 are in the other bank
+  bhs 2f
+.endif
+  ldr r4,=0x18001AE8
+  ldrb r5,[r4]
+  bl dna_init
+  eor r12,r5,#1
+  strb r12,[r4]
+  bl dna_swap
+  blx r6
+  strb r5,[r4]
+  bl dna_swap
+  pop {r4-r6,pc}
+2:blx r6
+  pop {r4-r6,pc}
 .ltorg
 
 @ ---------------------------------------------------------------- DNA per field (option bit 3)
@@ -869,4 +1151,59 @@ dna_swap:
   strb r5,[r3]
   strb r12,[r1]
 9:pop {r0-r6,pc}
+.ltorg
+
+@ Clean Poop cycles through the native three-entry list twice. The list and
+@ its wraparound stay intact. Only the comparison against the total changes.
+.org 0xF60
+.thumb_func
+clean_field_count:
+  ldrsb r1,[r1,#0x28]
+  cmp r1,#3
+  it eq
+  moveq r1,#6
+  bx lr
+
+.org 0xF70
+.thumb_func
+clean_field_draw:
+  push {r4-r6,lr}
+  ldr r2,=0x18014188
+  ldr r2,[r2]
+  ldr r6,[r2,#0x2C]           @ completed fields
+  ldr r4,=_start
+  ldr r4,[r4,#8]              @ address of the active field set
+  ldrb r5,[r4]
+  cmp r6,#3
+  blo 1f
+  eor r2,r5,#1
+  strb r2,[r4]                @ use the other set only when selecting the background
+1:ldr r3,=0x10070195           @ native field background and flush animation
+  blx r3
+  strb r5,[r4]
+  pop {r4-r6,pc}
+.ltorg
+
+.org 0xFB0
+.thumb_func
+clean_field_population:
+  push {r4,lr}
+  mov r4,r0
+  ldr r3,=0x100188D9           @ native population for this slot
+  blx r3
+  ldr r1,=0x18000BE8
+  ldrb r2,[r1,#0x84]
+  and r2,r2,#15
+  cmp r2,#4
+  blo 2f
+  ldrb r2,[r1,#0xF0B]
+  cmp r2,#0x5A
+  bne 2f
+  add.w r1,r1,r4,lsl #2
+  ldrb r1,[r1,#0xF61]         @ corresponding inactive slot population bitmask
+1:lsrs r1,r1,#1
+  adc r0,r0,#0
+  cmp r1,#0
+  bne 1b
+2:pop {r4,pc}
 .ltorg

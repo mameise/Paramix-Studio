@@ -1348,6 +1348,9 @@ static int translate_thumb(arm7_t *c, uint32_t pc, jent_t *e)
 #endif
 #ifdef T18_HLE_FILL
         if (a == t18_hle_pc) break;                                  /* the fill: arm7_run does it natively */
+#ifdef T18_HLE_KEYFAST
+        if (T18_HLE_SIDE(a)) break;               /* the rectangle routine: natively after a key */
+#endif
 #endif
         if (!t_decode(c, a, d)) break;
 #ifdef T18_BLK_MAXCYC

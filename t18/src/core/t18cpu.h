@@ -119,7 +119,10 @@ typedef struct {
 void arm7_save(arm7_t *c, arm7_state_t *s);
 void arm7_load(arm7_t *c, const arm7_state_t *s);
 #ifdef T18_HLE_FILL
-extern uint32_t t18_hle_pc, t18_hle_n;   /* 1.7.4: the firmware's picture fill natively (t18hle.c) */
+extern uint32_t t18_hle_pc, t18_hle_n;
+/* T18_HLE_KEYFAST: the rectangle routine (0xA6 before the fill), natively after a key */
+#define T18_HLE_SIDE(a) (t18_hle_pc - (a) == 0xA6u)
+int t18_hle_fast2(arm7_t *c);   /* 1.7.4: the firmware's picture fill natively (t18hle.c) */
 int t18_hle_find(void);
 extern volatile uint32_t t18_hle_done;
 int t18_hle_busy(void);

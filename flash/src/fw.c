@@ -117,9 +117,49 @@ static void uart_init(void){
 
 /* ============================ UART input/output ============================ */
 static void putb(u8 c){ while(!(U_LSR & 0x20u)){} U_DATA=c; }
+#ifdef FW_IDLE
+static u32* const g_idle=(u32*)0x1801A810u;   /* [0] writing, [1] C released once, [2] polls with C held, [3] RTC at the press */
+static void idle_reset(void){
+  __asm__ volatile("cpsid i");
+  REG(0x40008000u)=0x5AFA0000u; REG(0x40008008u)=0x5AFA00FFu; REG(0x4000800Cu)=0x5AFA55AAu;
+  REG(0x40008000u)=0x5AFA0001u;   /* watchdog on and no more feeding: the boot ROM starts from the flash */
+  dsb(); for(;;){}
+}
+/* the game's header in the flash looks sound (else the restart would only come back here) */
+static int idle_boot_ok(void){
+  const volatile u32 *h=(const volatile u32*)0x60000000u; u32 src=h[4], len=h[5];
+  return h[0]==0x494E4F53u && h[1]==0x56454458u && src>=0x60001000u && src<0x61000000u && !(src&3u) && len && len<=0x10000u && !(len&3u);
+}
+static void idle_poll(void){
+  int c=!(REG(0x40018000u) & (1u<<10));   /* C (P0.10, low when pressed) */
+  if(!c){ g_idle[1]=1; g_idle[2]=0; return; }
+  if(!g_idle[1] || g_idle[0]) return;      /* held since the start (C at power on), or a write is open */
+  u32 rtc=REG(0x45000304u), run=(REG(0x45000200u)&0x80u)!=0;
+  if(!g_idle[2]++) g_idle[3]=rtc;
+  if((run && rtc-g_idle[3]>=2u) || g_idle[2]>=0x01000000u){ if(idle_boot_ok()) idle_reset(); g_idle[1]=0; }
+}
+#endif
+#ifdef FW_BAUD
+/* 1.7.7 FW_BAUD: SET_BAUD (20) switches the UART to a faster divisor (13 = 921600) after its answer. Until a valid frame
+ * comes at the new speed the switch is on trial: after about 2 s without one the UART goes back to 460800 (the
+ * adapter could not do it). Once confirmed it stays until the restart. [0] trial, [1] polls, [2] RTC at the switch */
+static u32* const g_bd=(u32*)0x1801A820u;
+static void baud_set(u32 div){ while(!(U_LSR & 0x40u)){} U_LCR=0x83; U_DATA=div; U_IER=0; U_LCR=0x03; }
+static void baud_poll(void){
+  if(!g_bd[0]) return;
+  u32 run=(REG(0x45000200u)&0x80u)!=0;
+  if((run && REG(0x45000304u)-g_bd[2]>=3u) || ++g_bd[1]>=0x01000000u){ baud_set(0x1Au); g_bd[0]=0; }
+}
+#endif
 static int  getb(void){
   u32 g=0;
   while(!(U_LSR & 0x01u)){
+#ifdef FW_BAUD
+    baud_poll();
+#endif
+#ifdef FW_IDLE
+    idle_poll();
+#endif
     if((++g & 0x3FFFFu)==0){ REG(0x4000800Cu)=0x5AFA55AAu; REG(0x4000900Cu)=0x5AFA55AAu; } /* feed the watchdog */
   }
   return (int)(U_DATA & 0xFF);
@@ -255,6 +295,12 @@ static u32 cobs_encode(const u8* s, u32 n, u8* o){
  */
 #include "assets.h"
 #include "disp_power.h"
+#ifdef FW_IDLE
+/* 1.7.7 FW_IDLE: battery shown on the screen, and holding C (about 2 s) while nothing is written leaves the flash
+ * tool (restart into the game, as ParaLab does it: the watchdog, so the boot ROM starts from the flash again).
+ * The background comes as runs (assets2.h, gen/assets2.py), which leaves room for this. */
+#include "assets2.h"
+#endif
 #define PANEL 0x4000E000u
 static u16* const fb = (u16*)0x18008000u;   /* 128x128 framebuffer in SRAM */
 static u32* const g_wrcnt=(u32*)0x1801A804u; /* sectors counted while writing (display) */
@@ -388,9 +434,67 @@ static void push_fb(void){
   }
   LCD_DC(0);
 }
+#ifdef FW_IDLE
+/* background rows y0..y1-1 into the framebuffer (from the runs) */
+static void bg_rows(u32 y0, u32 y1){
+  u32 p=0, a=y0*SCR_W, z=y1*SCR_W;
+  for(u32 r=0;r<BG_RUNS && p<z;r++){
+    u32 n=bg_rle[2*r]; u16 c=bg_rle[2*r+1];
+    for(u32 k=0;k<n;k++,p++) if(p>=a && p<z) fb[p]=c;
+  }
+}
+static u16 mix565(u16 b, u16 f, u32 a){   /* a 0..15 */
+  u32 r=((b>>11)*(15u-a)+(f>>11)*a)/15u, g=(((b>>5)&63u)*(15u-a)+((f>>5)&63u)*a)/15u, bl=((b&31u)*(15u-a)+(f&31u)*a)/15u;
+  return (u16)((r<<11)|(g<<5)|bl);
+}
+/* text from the glyph table at x,y; returns the x behind it */
+static u32 glyph_text(u32 x, u32 y, const char *t, u16 col){
+  for(;*t;t++){
+    u32 i=0; while(glyph_ch[i] && glyph_ch[i]!=*t) i++;
+    if(!glyph_ch[i]){ x+=3; continue; }
+    u32 w=glyph_w[i];
+    for(u32 yy=0;yy<GLYPH_H;yy++) for(u32 xx=0;xx<w;xx++){
+      u32 k=yy*w+xx, a=(glyph_px[glyph_off[i]+(k>>1)]>>((k&1u)*4u))&15u;
+      if(a && x+xx<SCR_W) fb[(y+yy)*SCR_W+x+xx]=mix565(fb[(y+yy)*SCR_W+x+xx],col,a);
+    }
+    x+=w;
+  }
+  return x;
+}
+/* SAR ADC channel 4 (P0.6), as the Paradise firmware (emu/src/emu/batt.h): millivolts, 0 = no reading */
+static u32 bat_mv(void){
+  REG(0x45000100u) |= 1u<<12;
+  REG(0x4003A000u) = (REG(0x4003A000u) & ~0xE000u) | 0x8000u;
+  REG(0x4003A004u) |= 0x8000u;
+  u32 sum=0, n=0;
+  for(int i=0;i<8;i++){
+    REG(0xE000E280u)=1u<<9; REG(0x4003A004u) |= 1u;
+    u32 t=0; while(!(REG(0x4003A004u)&2u) && !(REG(0xE000E200u)&(1u<<9)) && ++t<100000u){}
+    if(t>=100000u) break;
+    sum += (REG(0x4003A008u)>>6) & 0x3FFu; n++;
+  }
+  REG(0xE000E280u)=1u<<9;
+  return n ? sum*3300u/(n*1024u) : 0u;
+}
+/* "2,84 V  80%" behind "Akku" (2 x AAA: 3.0 V full, 2.2 V the Paradise switches off) */
+static void bat_paint(void){
+  bg_rows(BAT_TY, BAT_TY+GLYPH_H);
+  u32 mv=bat_mv(); char t[16]; u32 k=0;
+  if(!mv){ t[k++]='?'; t[k]=0; glyph_text(BAT_TX,BAT_TY,t,0x8C71u); return; }
+  u32 p = mv>=3000u ? 100u : mv<=2200u ? 0u : (mv-2200u)*100u/800u;
+  t[k++]=(char)('0'+mv/1000u); t[k++]=','; t[k++]=(char)('0'+(mv/100u)%10u); t[k++]=(char)('0'+(mv/10u)%10u);
+  t[k++]=' '; t[k++]='V'; t[k++]=' '; t[k++]=' ';
+  if(p>=100u) t[k++]='1'; if(p>=10u) t[k++]=(char)('0'+(p/10u)%10u); t[k++]=(char)('0'+p%10u); t[k++]='%'; t[k]=0;
+  glyph_text(BAT_TX,BAT_TY,t, p>=40u ? 0x7EEFu : p>=15u ? 0xFE47u : 0xFA8Au);
+}
+#endif
 static void draw(const u16* status, u32 num, u32 den){
 #if ANZEIGE
+#ifdef FW_IDLE
+  bg_rows(0,SCR_H); bat_paint();
+#else
   for(u32 i=0;i<SCR_W*SCR_H;i++) fb[i]=static_bg[i];
+#endif
   for(int r=0;r<16;r++) for(int c=0;c<SCR_W;c++) fb[(STATUS_Y+r)*SCR_W+c]=status[r*SCR_W+c];
   u32 fillx = BAR_X0 + ((BAR_X1-BAR_X0)*num)/(den?den:1);
   for(u32 y=BAR_Y0;y<BAR_Y1;y++) for(u32 x=BAR_X0;x<fillx;x++) fb[y*SCR_W+x]=ACC565;
@@ -419,7 +523,13 @@ static void push_rows(u32 y0, u32 y1){
 }
 /* Redraw the status line and bar and push only that strip. */
 static void draw_live(const u16* status, u32 num, u32 den){
+#ifdef FW_IDLE
+  /* at the end of a job (the host waits for the answer) the battery is read again */
+  if(status==st_fertig){ bat_paint(); push_rows(BAT_TY,BAT_TY+GLYPH_H); }
+  bg_rows(STATUS_Y,BAR_Y1);
+#else
   for(u32 y=STATUS_Y;y<BAR_Y1;y++) for(u32 x=0;x<SCR_W;x++) fb[y*SCR_W+x]=static_bg[y*SCR_W+x];
+#endif
   for(int r=0;r<16;r++) for(int c=0;c<SCR_W;c++) fb[(STATUS_Y+r)*SCR_W+c]=status[r*SCR_W+c];
   u32 fillx = BAR_X0 + ((BAR_X1-BAR_X0)*num)/(den?den:1);
   for(u32 y=BAR_Y0;y<BAR_Y1;y++) for(u32 x=BAR_X0;x<fillx;x++) fb[y*SCR_W+x]=ACC565;
@@ -450,6 +560,25 @@ static u8* reply_head(u8 type, u32 seq, u32 off, u16 status, u16 plen){
   return outf+24;
 }
 
+#ifdef FAST_UART
+/* 1.7.7 FAST_UART (as ParaLab 0.2.58 by ZW Cai): WRITE_SECTOR (18) brings a whole 4 KB sector in one packet and writes
+ * it (one exchange instead of data + commit), COMPARE_SECTORS (19) answers the 16 sector CRCs of a 64 KB block in one
+ * go. Shown in HELLO byte 40 (bit 64), so the Studio uses it only with this flash app. IMPORT_BOUNDS: reads, CRCs and
+ * writes outside the 16 MB are refused. */
+#define WRITE_SECTOR 18u
+#define COMPARE_SECTORS 19u
+#define CAP_FAST_WRITE 64u
+static int flash_range(u32 o, u32 n){ return o < FLASH_SIZE && n <= FLASH_SIZE - o; }
+#endif
+#if defined(FW_BATCH_READ) && defined(FAST_UART)
+/* 1.7.7 FW_BATCH_READ (as ParaLab 0.3 by ZW Cai, same numbers): BATCH_READ (26) answers an aligned 64 KB block with
+ * 16 frames of 4 KB and then an empty status frame: one request instead of 16. Shown in HELLO byte 40 (bit 2048).
+ * Only reads. */
+#define BATCH_READ 26u
+#define CAP_BATCH_READ 2048u
+#else
+#define CAP_BATCH_READ 0u
+#endif
 static void handle(const u8* f, u32 flen){
   if(flen<28) return;
   if(!(f[0]==0x50&&f[1]==0x41&&f[2]==0x55&&f[3]==0x31)) return;
@@ -458,6 +587,22 @@ static void handle(const u8* f, u32 flen){
   if( (crc32_buf(0xFFFFFFFFu,f,28+plen-4)^0xFFFFFFFFu) != rd32(f+28+plen-4) ) return;
   u8 type=f[6];
   u32 seq=rd32(f+12), off=rd32(f+16);
+#ifdef FW_BAUD
+  g_bd[0]=0;   /* a valid frame: the speed works */
+  if(type==20){
+    u32 div=plen>=4?rd32(f+24):0;
+    if(div<6u || div>0x1Au){ reply_head(20,seq,off,1,0); send_frame(28); return; }
+    reply_head(20,seq,off,0,0); send_frame(28);
+    baud_set(div);
+    if(div!=0x1Au){ g_bd[0]=1; g_bd[1]=0; g_bd[2]=REG(0x45000304u); }
+    return;
+  }
+#endif
+#ifdef FW_IDLE
+  if(type==9 || type==10 || type==11 || type==18) g_idle[0]=1;   /* a write is open: C does nothing until WRITE_FINISH */
+  if(type==12) g_idle[0]=0;
+  g_idle[2]=0;
+#endif
   const u8* pl=f+24;
 
   if(type==2){ /* ECHO */
@@ -477,9 +622,41 @@ static void handle(const u8* f, u32 flen){
     wr32(p+24, 0x00C22018u); /* jedecId MX25L12833F */
     wr32(p+32, FLASH_SIZE);  /* capacity */
     wr32(p+36, 0);           /* flashError */
+#ifdef FAST_UART
+#ifdef FW_BAUD
+    wr32(p+40, CAP_FAST_WRITE | 128u | CAP_BATCH_READ);   /* 128: SET_BAUD */
+#else
+    wr32(p+40, CAP_FAST_WRITE | CAP_BATCH_READ);
+#endif
+#endif
     send_frame(28+44); return;
   }
+#if CAP_BATCH_READ
+  if(type==BATCH_READ){
+    if(plen || (off&0xFFFFu) || !flash_range(off,0x10000u)){ reply_head(type,seq,off,1,0); send_frame(28); return; }
+#if ANZEIGE
+    arm_for_dump();
+#if HALTBILD
+    if((off & 0x000FFFFFu)==0) draw_live(st_lesen, off, FLASH_SIZE);
+#endif
+#endif
+    for(u32 o=off;o<off+0x10000u;o+=0x1000u){
+      flash_read(o, DMABUF, 0x1000u);
+      u8* p=reply_head(type,seq,o,0,0x1000u);
+      for(u32 i=0;i<0x1000u;i++) p[i]=dma[i];
+      send_frame(28+0x1000u);
+    }
+    reply_head(type,seq,off,0,0); send_frame(28);
+#if ANZEIGE && HALTBILD
+    if(off+0x10000u >= FLASH_SIZE) draw_live(st_fertig, 1, 1);
+#endif
+    return;
+  }
+#endif
   if(type==5){ /* READ len@payload at off */
+#ifdef FAST_UART
+    { u32 n=plen>=4?rd32(pl):MAXP; if(n>MAXP) n=MAXP; if(!flash_range(off,n)){ reply_head(5,seq,off,1,0); send_frame(28); return; } }
+#endif
 #if WRITETEST
     if(off==0){
       u8* p=reply_head(5,seq,0,0,(u16)(plen>=4?rd32(pl):1024)); u32 L=plen>=4?rd32(pl):1024; if(L>MAXP)L=MAXP;
@@ -546,6 +723,9 @@ static void handle(const u8* f, u32 flen){
 #endif
 #endif
     u32 len=plen>=4?rd32(pl):0;
+#ifdef FAST_UART
+    if(!flash_range(off,len)){ reply_head(6,seq,off,1,0); send_frame(28); return; }
+#endif
     u32 c=crc32_flash(off,len);
     u8* p=reply_head(6,seq,off,0,4); wr32(p,c);
     send_frame(28+4); return;
@@ -566,12 +746,29 @@ static void handle(const u8* f, u32 flen){
 #endif
     u8* p=reply_head(9,seq,off,0,4); wr32(p,0); send_frame(28+4); return;
   }
+#ifdef FAST_UART
+  if(type==COMPARE_SECTORS){ /* 16 CRCs of an aligned 64 KB block in, bit mask of the differing sectors out */
+    if(!flash_range(off,0x10000u) || (off&0xFFFFu) || plen!=64u){ reply_head(type,seq,off,1,0); send_frame(28); return; }
+    u32 m=0;
+    for(u32 i=0;i<16u;i++) if(crc32_flash(off+i*0x1000u,0x1000u)!=rd32(pl+i*4u)) m|=1u<<i;
+    u8* p=reply_head(type,seq,off,0,2); wr16(p,(u16)m); send_frame(28+2); return;
+  }
+#endif
   if(type==10){ /* WRITE_DATA: payload to SECBUF at off&0xFFF */
+#ifdef FAST_UART
+    if(!flash_range(off,plen) || !plen || plen>0x1000u-(off&0xFFFu)){ reply_head(10,seq,off,1,0); send_frame(28); return; }
+#endif
     u32 so=off & 0xFFFu;
     for(u32 i=0;i<plen && so+i<0x1000u;i++) sec[so+i]=pl[i];
     u8* p=reply_head(10,seq,off,0,0); send_frame(28+0); return;
   }
+#ifdef FAST_UART
+  if(type==11 || type==WRITE_SECTOR){ /* WRITE_COMMIT, or WRITE_SECTOR with the 4 KB in this packet: erase, write, 8 byte reply */
+    if(!flash_range(off,0x1000u) || (type==WRITE_SECTOR && ((off&0xFFFu) || plen!=0x1000u))){ reply_head(type,seq,off,1,0); send_frame(28); return; }
+    if(type==WRITE_SECTOR) for(u32 i=0;i<0x1000u;i++) sec[i]=pl[i];
+#else
   if(type==11){ /* WRITE_COMMIT: erase sector off, write 4 KB, 8 byte reply */
+#endif
 #if ANZEIGE
     arm_for_dump();
 #endif
@@ -579,7 +776,7 @@ static void handle(const u8* f, u32 flen){
 #ifdef FW_PRECHECK
     /* 1.6.13 test16: the CRC sent along must match the buffer before anything is erased (a lost or doubled data
        packet): otherwise nothing is written, status 2, the tool sends the sector again */
-    if(plen>=4){
+    if(type==11 && plen>=4){
       u32 want=rd32(pl), have=crc32_buf(0xFFFFFFFFu, sec, 0x1000u)^0xFFFFFFFFu;
       if(have!=want){ u8* p=reply_head(11,seq,off,0,8); wr32(p,have); wr32(p+4,2); send_frame(28+8); return; }
     }
@@ -594,7 +791,7 @@ static void handle(const u8* f, u32 flen){
     /* Byte compare on the device: 0 = sector matches, otherwise error status 1 */
     u32 bad=0; flash_read(base, DMABUF, 0x1000u);
     for(u32 i=0;i<0x1000u;i++){ if(dma[i]!=sec[i]){ bad=1; break; } }
-    u8* p=reply_head(11,seq,off,0,8); wr32(p,c); wr32(p+4,bad);
+    u8* p=reply_head(type,seq,off,0,8); wr32(p,c); wr32(p+4,bad);
     send_frame(28+8); return;
   }
   if(type==12){ /* WRITE_FINISH */
@@ -730,6 +927,13 @@ void Reset_Handler(void){
   draw(st_bereit, 0, 1);
   backlight_on();
   *g_armed=0;   /* dump switch not done yet; screen stays on while idle */
+#ifdef FW_BAUD
+  g_bd[0]=0;
+#endif
+#ifdef FW_IDLE
+  g_idle[0]=0; g_idle[1]=0; g_idle[2]=0;
+  REG(GPIO0+0x04) &= ~(1u<<10);   /* C as input (as the menu does) */
+#endif
 #endif
   pau1_loop();
   for(;;){}

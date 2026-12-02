@@ -117,6 +117,18 @@ adds the TAMA menu (flag 4): offset of the pet (492) and of the planet level (49
 block; the characters come with the catalog (fixed byte 2, +6 stage, +7 field index + 1). The Studio fills it in (`src/feld.js`, profiles gen1,
 jade, gen3).
 
+**LOOK and PROGRESS (1.7.7, switch FELD_LOOK, `lookBlob` in `src/feld.js`):** with the TAMA menu the Studio adds a
+look block ("PLK1") behind the catalog's PEXT table (Land: in the stub page at +0x400, the menu must end at
+0x0C0000). It holds per character the picture group, the body's sub picture of the neutral pose, the eyes and mouth
+offsets and the byte sums of the three layers (the menu reads them through the image table and draws body, eyes of
+the chosen character and mouth, colour slots 2..7 from one of the 16 colour palettes), the address of the active
+Tama's picture record, the Tama file bits (open, seen) and the missions (counter or bit set, three flag bits), and
+Neon's planet byte. LOOK saves body, eyes, colour and age and sets the record's length to 0xFF000000: the game
+builds the picture again. Its rebuild normally copies body to eyes and sets the default colour; the Studio patches
+that place (found by its pattern, 6 bytes: bl to the patch code in the look block, then a jump to the game's call
+of the generator) so eyes and colour stay while the record carries that length. Removing the menu puts the 6 bytes
+back.
+
 **Start device (1.6.8, flag 16):** the Studio's "start device only" switch. The menu is the home screen:
 it lists the programs and, as the last entry, DOWNLOAD (the Studio's flash app as its own 64 KB image,
 settings version 7 at offset 500), so the PC can write the ROM again without the Paradise's own download

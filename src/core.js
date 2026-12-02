@@ -63,13 +63,21 @@ function rgb565ToRgb(v) { return [((v >> 11) & 31) * 255 / 31 | 0, ((v >> 5) & 6
 function rgbTo565(r, g, b) { return (((r * 31 + 127) / 255 | 0) << 11) | (((g * 63 + 127) / 255 | 0) << 5) | ((b * 31 + 127) / 255 | 0); }
 
 // ------------------------------------------------------------------- ARC2
+/* 1.7.7 IMPORT_BOUNDS (as ParaLab 0.2.166): archives, sprite packs and ZIP files are checked against their own
+ * length before anything is taken from them, so a broken or crafted file gives an error instead of huge allocations. */
+const IMPORT_BOUNDS = true;
 function arc2Parse(buf, off) {
+  if (IMPORT_BOUNDS && (!Number.isSafeInteger(off) || off < 0 || off + 16 > buf.length)) throw new Error('no ARC2 archive at 0x' + off.toString(16));
   if (u32(buf, off) !== ARC2_MAGIC) throw new Error('no ARC2 archive at 0x' + off.toString(16));
   const chk = u32(buf, off + 4), length = u32(buf, off + 8), n = u32(buf, off + 12);
-  const ents = [];
+  if (IMPORT_BOUNDS && (length > buf.length - off - 16 || n > 4096 || n > Math.floor(length / 16))) throw new Error('invalid ARC2 directory');
+  const ents = []; let total = 0;
   for (let i = 0; i < n; i++) {
     const e = off + 16 + 16 * i;
-    ents.push({ flags: u32(buf, e), offset: u32(buf, e + 4), clen: u32(buf, e + 8), ulen: u32(buf, e + 12) });
+    const x = { flags: u32(buf, e), offset: u32(buf, e + 4), clen: u32(buf, e + 8), ulen: u32(buf, e + 12) };
+    total += x.ulen;
+    if (IMPORT_BOUNDS && (x.offset < 16 + 16 * n || x.offset + Math.max(x.clen, x.ulen) > 16 + length || total > length - 16 * n)) throw new Error('invalid ARC2 entry bounds');
+    ents.push(x);
   }
   return { chk, length, ents };
 }
@@ -103,6 +111,10 @@ function arc2Build(files) {
 // ------------------------------------------------------------ sprite pack
 function packSplit(pack) {
   const first = u32(pack, 0), n = first / 4;
+  if (IMPORT_BOUNDS) {
+    if (!n || !Number.isInteger(n) || n > 65536 || first > pack.length) throw new Error('invalid sprite index');
+    for (let i = 1, o = first; i <= n; i++) { const e = i < n ? u32(pack, 4 * i) : pack.length; if (e < o || e > pack.length) throw new Error('invalid sprite entry bounds'); o = e; }
+  }
   const offs = []; for (let i = 0; i < n; i++) offs.push(u32(pack, 4 * i));
   return offs.map((o, i) => pack.slice(o, i + 1 < n ? offs[i + 1] : pack.length));
 }
@@ -621,17 +633,43 @@ function isLauncher(ctx) {
 }
 
 // ------------------------------------------------------------------ ROM
+/*
+ * 1.7.7 test22 MYLAB_GFX: the My Lab keeps its pictures in the same archive (ARC2 root, sprite pack, character table,
+ * text tables), behind its own firmware at 0x211000 and with 24 files instead of 3. The root is found by the firmware
+ * header (SN_FWIN at 0x100000); its pictures may grow up to the My Lab's saves (0xCA0000).
+ */
+const MYLAB_GFX = true;
+const MYLAB_BASE = 0x211000, MYLAB_LIMIT = 0xCA0000;
+/* Behind the archive (ends 0xA6A81C) the firmware's version page 0xA6B000 follows; the boot ROM checks the header that
+ * points to it, so it stays. Pictures that do not fit in front of it go behind it ("PXOV" at 0xA6C000): the sprite
+ * pack's offset table may point there (the firmware adds the offset to the pack, checked in the emulator with 457
+ * moved pictures). The original slots of moved pictures are not read any more. */
+const MYLAB_OVF = 0xA6C000, OVF_MAGIC = 0x564F5850;   // "PXOV"
+function mylabPackAt(rom, base) { const r = arc2Parse(rom, base); return base + r.ents[1].offset; }
+function mylabEntries(rom, base, files) {
+  const P = mylabPackAt(rom, base), plen = files[1].length, n = u32(rom, P) / 4, offs = [];
+  for (let i = 0; i < n; i++) offs.push(u32(rom, P + 4 * i));
+  if (offs.every((o) => o < plen)) return packSplit(files[1]);
+  return offs.map((o) => { const a = P + o, l = u32(rom, a); return rom.slice(a, a + ((l + 3) & ~3)); });
+}
+function ovfLen(rom) { return u32(rom, MYLAB_OVF) === OVF_MAGIC ? 8 + u32(rom, MYLAB_OVF + 4) : 0; }
+function isMyLabRom(rom) { return MYLAB_GFX && !!rom && rom.length > MYLAB_BASE + 16 && String.fromCharCode(...rom.subarray(0x100000, 0x100007)) === 'SN_FWIN' && u32(rom, MYLAB_BASE) === ARC2_MAGIC; }
+/** Where the asset archive of this ROM lies. */
+function assetBase(rom) { return isMyLabRom(rom) ? MYLAB_BASE : ASSET_BASE; }
 function openRom(rom) {
-  if (rom.length < ASSET_BASE + 16 || String.fromCharCode(...rom.subarray(0, 8)) !== 'SONIXDEV') throw new Error('not a Paradise flash dump (SONIXDEV header missing)');
-  const root = arc2Parse(rom, ASSET_BASE);
-  if (root.ents.length !== 3) throw new Error('unexpected asset archive (' + root.ents.length + ' files)');
-  const files = arc2Files(rom, ASSET_BASE);
-  const entries = packSplit(files[1]);
-  const end = ASSET_BASE + 16 + root.length;
+  const base = assetBase(rom), ml = base === MYLAB_BASE;
+  if (rom.length < base + 16 || String.fromCharCode(...rom.subarray(0, 8)) !== 'SONIXDEV') throw new Error('not a Paradise flash dump (SONIXDEV header missing)');
+  const root = arc2Parse(rom, base);
+  if (ml ? root.ents.length < 3 : root.ents.length !== 3) throw new Error('unexpected asset archive (' + root.ents.length + ' files)');
+  const files = arc2Files(rom, base);
+  const entries = ml ? mylabEntries(rom, base, files) : packSplit(files[1]);
+  const end = base + 16 + root.length;
   // free space ends at the first used 4 KB page after the assets (version page / user data)
   let limit = (end + 0xfff) & ~0xfff;
   const page = (p) => { for (let i = p; i < p + 0x1000 && i < rom.length; i++) if (rom[i] !== 0xff) return false; return true; };
-  while (limit < rom.length && page(limit)) limit += 0x1000;
+  while (!ml && limit < rom.length && page(limit)) limit += 0x1000;
+  if (ml) { const vp = u32(rom, 0x1000F8) - 0x60000000; limit = vp > end && vp <= MYLAB_OVF - 0x1000 ? vp : (end + 0xfff) & ~0xfff; }   // up to the version page (zeros in between)
+  if (ml) { const groups = findGroups(entries), ovf = ovfLen(rom); return { rom, root, files, entries, groups, adult: groups.length ? findFirstAdult(entries, groups) : -1, egg: findEgg(entries), assetEnd: end, limit, editionId: 0, edition: 'My Lab', mylab: true, base, ovf, room: (MYLAB_LIMIT - MYLAB_OVF) }; }
   // Edition ID: on its own page (0xD49000, Tropical/Glacier 0xD29000). Previously the first
   // used page after the characters, which went wrong with DOOM or save slots next to it.
   let editionId = editionIdOf(rom);
@@ -640,14 +678,53 @@ function openRom(rom) {
   return { rom, root, files, entries, groups, adult: groups.length ? findFirstAdult(entries, groups) : -1, egg: findEgg(entries), assetEnd: end, limit, editionId, edition: EDITIONS[editionId] || ('Edition ' + editionId) };
 }
 /** New ROM with replaced sprite entries. `changed`: Map index -> Uint8Array. */
-function buildRom(ctx, changed, dataPack) {
+/* My Lab: pictures in the pack, as many as fit in front of the version page, the rest behind it (biggest changed
+ * ones first). Returns the ROM; throws when even the room behind is too small. */
+function buildMyLab(ctx, changed, dataPack) {
   const entries = ctx.entries.map((e, i) => changed.has(i) ? changed.get(i) : e);
-  const files = [dataPack || ctx.files[0], packJoin(entries), ctx.files[2]];
-  const root = arc2Build(files);
-  const end = ASSET_BASE + root.length;
+  const base = ctx.base, f0 = dataPack || ctx.files[0], rest = ctx.files.slice(2), nF = ctx.files.length;
+  const al = (n) => (n + 3) & ~3;
+  const P = base + 16 + 16 * nF + al(f0.length);
+  const rootLen = (packLen) => 16 + 16 * nF + al(f0.length) + al(packLen) + rest.reduce((t, f) => t + al(f.length), 0);
+  const moved = new Set(); let packLen = 4 * entries.length + entries.reduce((t, e) => t + al(e.length), 0);
+  const fits = () => base + rootLen(packLen) <= ctx.limit;
+  if (!fits()) {
+    const order = entries.map((e, i) => i).sort((a, b) => (changed.has(b) - changed.has(a)) || (entries[b].length - entries[a].length));
+    for (const i of order) { if (fits()) break; moved.add(i); packLen -= al(entries[i].length); }
+  }
+  // the pack: offsets, in-pack pictures in order; moved ones behind the version page
+  const pack = new Uint8Array(packLen); let pos = 4 * entries.length, opos = MYLAB_OVF + 8;
+  const ovfParts = [];
+  entries.forEach((e, i) => {
+    if (moved.has(i)) { w32(pack, 4 * i, opos - P); ovfParts.push([opos, e]); opos += al(e.length); return; }
+    pos = al(pos); w32(pack, 4 * i, pos); pack.set(e, pos); pos += e.length;
+  });
+  if (opos > MYLAB_LIMIT) throw new Error('too big: pictures would need ' + ((opos - MYLAB_LIMIT) >> 10) + ' KB more');
+  const files = ctx.files.map((f, i) => i === 0 ? f0 : i === 1 ? pack.subarray(0, pos) : f);
+  const root = arc2Build(files), end = base + root.length;
   if (end > ctx.limit) throw new Error('too big: assets would end at 0x' + end.toString(16) + ', free space ends at 0x' + ctx.limit.toString(16));
   const out = ctx.rom.slice();
-  out.set(root, ASSET_BASE);
+  const old = ovfLen(out); if (old) out.fill(0xff, MYLAB_OVF, MYLAB_OVF + old);
+  out.set(root, base);
+  out.fill(0, end, ctx.limit);   // as the firmware has it: zeros up to the version page
+  if (ovfParts.length) {
+    for (let a = MYLAB_OVF; a < opos; a++) if (out[a] !== 0xff) throw new Error('too big: the room behind the pictures is in use');
+    w32(out, MYLAB_OVF, OVF_MAGIC); w32(out, MYLAB_OVF + 4, opos - MYLAB_OVF - 8);
+    for (const [a, e] of ovfParts) out.set(e, a);
+  }
+  verifyRom(out, [...changed.keys()]);
+  return { rom: out, assetEnd: end, free: (ctx.limit - end) + (MYLAB_LIMIT - opos), ovf: opos - MYLAB_OVF > 8 ? opos - MYLAB_OVF : 0 };
+}
+function buildRom(ctx, changed, dataPack) {
+  if (ctx.mylab) return buildMyLab(ctx, changed, dataPack);
+  const entries = ctx.entries.map((e, i) => changed.has(i) ? changed.get(i) : e);
+  const base = ctx.base || ASSET_BASE;
+  const files = ctx.mylab ? ctx.files.map((f, i) => i === 0 ? (dataPack || f) : i === 1 ? packJoin(entries) : f) : [dataPack || ctx.files[0], packJoin(entries), ctx.files[2]];
+  const root = arc2Build(files);
+  const end = base + root.length;
+  if (end > ctx.limit) throw new Error('too big: assets would end at 0x' + end.toString(16) + ', free space ends at 0x' + ctx.limit.toString(16));
+  const out = ctx.rom.slice();
+  out.set(root, base);
   if (end < ctx.assetEnd) out.fill(0xff, end, ctx.assetEnd);
   verifyRom(out, [...changed.keys()]);
   return { rom: out, assetEnd: end, free: ctx.limit - end };
@@ -658,8 +735,8 @@ function verifyRom(rom, indices) {
     if (arc2Checksum(rom, off, a.length) !== a.chk) throw new Error('checksum wrong at 0x' + off.toString(16));
     for (const e of a.ents) if (u32(rom, off + e.offset) === ARC2_MAGIC) check(off + e.offset);
   };
-  check(ASSET_BASE);
-  const entries = packSplit(arc2Files(rom, ASSET_BASE)[1]);
+  const B = assetBase(rom); check(B);
+  const entries = B === MYLAB_BASE ? mylabEntries(rom, B, arc2Files(rom, B)) : packSplit(arc2Files(rom, B)[1]);
   for (const i of indices) spriteDecode(entries[i]);
   return true;
 }
@@ -1040,9 +1117,9 @@ function paraLayers(dp) {
     const layers = [];
     for (let i = lo; i + 2 <= le;) {
       const m = u(i); if (m & 0xF800) return null;
-      const L = { m, x: 0, y: 0, sub: 0, type: 0, img: -1, ox: -1, oy: -1 };
+      const L = { m, x: 0, y: 0, sub: 0, type: 0, img: -1, ox: -1, oy: -1, v: [] };   // v: every value by its bit (1.7.7, playdate visitor)
       for (let b = 0; b <= 10; b++) {
-        if (!(m & (1 << b))) continue; i += 2;
+        if (!(m & (1 << b))) continue; i += 2; L.v[b] = u(i);
         if (b === 0) { L.x = s16v(u(i)); L.ox = i; } else if (b === 1) { L.y = s16v(u(i)); L.oy = i; }
         else if (b === 2) L.sub = u(i); else if (b === 9) L.type = u(i); else if (b === 10) L.img = u(i);
       }
@@ -1223,7 +1300,10 @@ function zipBuild(files) {
   return concat([...local, cd, end]);
 }
 /** ZIP reader. inflateRaw: async (Uint8Array) => Uint8Array for deflated entries. */
-async function zipRead(buf, inflateRaw) {
+/* IMPORT_BOUNDS: at most 128 MB, 4096 entries, 32 MB per entry; sizes and CRC checked, inflating stops at the size */
+const ZIP_LIMITS = { bytes: 128 * 1024 * 1024, memberBytes: 32 * 1024 * 1024, entries: 4096 };
+async function zipRead(buf, inflateRaw, limits) {
+  if (IMPORT_BOUNDS) return zipReadChecked(buf, inflateRaw, limits || ZIP_LIMITS);
   let eocd = -1; for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (u32(buf, i) === 0x06054b50) { eocd = i; break; }
   if (eocd < 0) throw new Error('not a ZIP file');
   const n = u16(buf, eocd + 10); let p = u32(buf, eocd + 16); const out = []; const dec = new TextDecoder();
@@ -1236,6 +1316,38 @@ async function zipRead(buf, inflateRaw) {
     if (method === 0) out.push({ name, data: raw.slice() });
     else if (method === 8) out.push({ name, data: await inflateRaw(raw) });
     else throw new Error('unsupported ZIP compression in ' + name);
+  }
+  return out;
+}
+async function zipReadChecked(buf, inflateRaw, limits) {
+  if (buf.length > limits.bytes) throw new Error('ZIP too big');
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) if (u32(buf, i) === 0x06054b50 && i + 22 + u16(buf, i + 20) <= buf.length) { eocd = i; break; }
+  if (eocd < 0) throw new Error('not a ZIP file');
+  const n = u16(buf, eocd + 10), central = u32(buf, eocd + 16), end = central + u32(buf, eocd + 12);
+  if (n > limits.entries) throw new Error('ZIP has too many files');
+  if (end > eocd || u16(buf, eocd + 8) !== n) throw new Error('invalid ZIP directory');
+  const out = [], dec = new TextDecoder();
+  let p = central, total = 0;
+  for (let k = 0; k < n; k++) {
+    if (p + 46 > end || u32(buf, p) !== 0x02014b50) throw new Error('invalid ZIP entry');
+    const flags = u16(buf, p + 8), method = u16(buf, p + 10), crc = u32(buf, p + 16), csize = u32(buf, p + 20), size = u32(buf, p + 24);
+    const nlen = u16(buf, p + 28), xlen = u16(buf, p + 30), clen = u16(buf, p + 32), lo = u32(buf, p + 42);
+    if (p + 46 + nlen + xlen + clen > end || lo + 30 > central || u32(buf, lo) !== 0x04034b50 || (flags & 1)) throw new Error('invalid ZIP entry');
+    const name = dec.decode(buf.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + xlen + clen;
+    if (name.endsWith('/')) continue;
+    const start = lo + 30 + u16(buf, lo + 26) + u16(buf, lo + 28);
+    if (start + csize > central || (method === 0 && csize !== size)) throw new Error('invalid ZIP entry ' + name);
+    total += size;
+    if (total > limits.bytes || size > limits.memberBytes) throw new Error('ZIP too big');
+    const raw = buf.subarray(start, start + csize);
+    let data;
+    if (method === 0) data = raw.slice();
+    else if (method === 8) data = await inflateRaw(raw, size);
+    else throw new Error('unsupported ZIP compression in ' + name);
+    if (data.length !== size || crc32(data) !== crc) throw new Error('invalid ZIP entry ' + name);
+    out.push({ name, data });
   }
   return out;
 }
@@ -1261,7 +1373,7 @@ function charTable(dp) {
     const a = u32(4 + 4 * t) * 2, b = u32(8 + 4 * t) * 2;
     if (b > a && b <= dp.length && (b - a) % 30 === 0 && b - a >= 60 && u16(a) === 0xFFFF && u16(a + 30) === 1000) {
       const out = [];
-      for (let o = a; o < b; o += 30) out.push({ id: u16(o), gfx: u16(o + 2), name: u16(o + 4) + 1, stage: u16(o + 6), line: u16(o + 8), field: u16(o + 14) });
+      for (let o = a; o < b; o += 30) out.push({ id: u16(o), gfx: u16(o + 2), name: u16(o + 4) + 1, stage: u16(o + 6), line: u16(o + 8), field: u16(o + 14), rank: u16(o + 10), flags: u16(o + 16) });
       return out;
     }
   }
@@ -1329,7 +1441,7 @@ const TXT_DEC = {}; for (const k in TXT_ENC) TXT_DEC[TXT_ENC[k]] = k; TXT_DEC[31
 /** Clean a name for the Paradise font: capitals, digits, space and . & ' ! ? / ; null if nothing is left. */
 function textClean(s) { const t = String(s || '').toUpperCase().split('').filter((c) => c in TXT_ENC).join('').replace(/\s+/g, ' ').trim(); return t || null; }
 function textTablesOf(rom) {
-  const root = arc2Parse(rom, ASSET_BASE), off = ASSET_BASE + root.ents[2].offset;
+  const B = assetBase(rom), root = arc2Parse(rom, B), off = B + root.ents[2].offset;
   if (u32(rom, off) !== ARC2_MAGIC) return null;
   const tabs = arc2Files(rom, off).map((b) => {
     const w = (o) => b[o] | (b[o + 1] << 8), n = w(0), offs = [];
@@ -1369,18 +1481,18 @@ function textApply(rom, edits) {
     const out = concat([head, ...segs]);
     return (t.b.length & 1) ? concat([out, new Uint8Array(1)]) : out;
   });
-  const files = arc2Files(rom, ASSET_BASE); files[2] = arc2Build(tabs);
-  const ctx = openRom(rom), root = arc2Build(files), end = ASSET_BASE + root.length;
+  const B = assetBase(rom), files = arc2Files(rom, B); files[2] = arc2Build(tabs);
+  const ctx = openRom(rom), root = arc2Build(files), end = B + root.length;
   if (end > ctx.limit) throw new Error('too big: assets would end at 0x' + end.toString(16));
-  const out = rom.slice(); out.set(root, ASSET_BASE);
+  const out = rom.slice(); out.set(root, B);
   if (end < ctx.assetEnd) out.fill(0xff, end, ctx.assetEnd);
   verifyRom(out, []);
   return out;
 }
 
-root.ParamixCore = { isNeon, paraLayers, faceFirst, facePoses, layersMove, EYE_V2, smaDetect, smaLoad, eyeFirst, eyeRelGet, shiftEyes, textClean, textGet, textApply, textTablesOf, TXT_ENC,
+root.ParamixCore = { editionIdOf, isNeon, paraLayers, faceFirst, facePoses, layersMove, EYE_V2, smaDetect, smaLoad, eyeFirst, eyeRelGet, shiftEyes, textClean, textGet, textApply, textTablesOf, txtWords, TXT_ENC,
   fieldSets, charGroups, charTable, FIELD_NAMES,
-  ASSET_BASE, EDITIONS, GROUP_PARTS, GROUP_SHEET_W, GROUP_SHEET_H,
+  ASSET_BASE, MYLAB_GFX, MYLAB_BASE, MYLAB_LIMIT, isMyLabRom, assetBase, MYLAB_OVF, EDITIONS, GROUP_PARTS, GROUP_SHEET_W, GROUP_SHEET_H,
   arc2Parse, arc2Files, arc2Build, arc2Checksum, packSplit, packJoin, spriteHeader, spriteDecode, spriteEncode, lz4Decode, lz4Encode, spriteBlank, spriteTiny, spriteAlign, partOptions, launcherKeep, launcherChanges, isLauncher,
   rleEncode, rleDecode, quantize, findGroups, findEgg, openRom, buildRom, verifyRom,
   sheetLayout, sheetFromSubs, subsFromSheet, groupSheet, groupFromSheet, emptyImage, sameImage, crop,

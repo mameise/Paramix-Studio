@@ -38,6 +38,9 @@ void tg18_link_out(const uint8_t *d, int n);   /* given by the platform: data fo
 void tg18_link_ir_out(uint8_t b);
 int tg18_link_ir_in(uint8_t *b);
 int tg18_link_ir_avail(void);
+#ifdef T18_LINK_IRSEQ
+int tg18_link_ir_late(void);   /* 1.7.7 test22: more infrared waiting than the line rate takes: take it at once */
+#endif
 void tg18_ble_connect(tg18_t *t, int on);
 int tg18_ble_ready(tg18_t *t);
 int tg18_ble_from_phone(tg18_t *t, const uint8_t *d, int n);

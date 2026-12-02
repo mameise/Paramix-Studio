@@ -2,11 +2,21 @@
  * FileReader and the new ROM is offered as a download. Author: mameise */
 (function () {
 'use strict';
+const DROP_NEON = true, VISIT_NEON_UI = true;   // 1.7.7: Neon Planets in the drop area text and as visitor edition
+const LOOK_UI = true;   // 1.7.7: the TAMA menu has look and progress (feld.js LOOK_ED)
+const VIS_PICK = true;   // 1.7.7: simulated visit: visitor from the ROM, breeding, gifts (src/visit.js)
 const C = window.ParamixCore;
 const E = window.ParamixEmu;
 const D = window.ParamixDoom;
 const F = window.ParamixFeld;
 const S6 = window.ParamixSix;
+const ML = window.ParamixMyLab;   // 1.7.7 test15 MYLAB_PORT
+/* 1.7.7 test22 MYLAB_ROM: a My Lab ROM is opened like a Paradise ROM: pictures, names of the Tamas and programs in
+ * the usual tabs, saved and written with the usual buttons. A port (read from the device) is turned back into the
+ * My Lab ROM it was made of (ML.unport); its programs come into the list. Not: DIM cards, DOOM, Wolfenstein, T18Emu,
+ * the Paradise menu, saves. */
+const MYLAB_ROM = true;
+const ML_TABS_OFF = ['dim', 'doom', 'wolf', 'feld', 'save'];
 const $ = (id) => document.getElementById(id);
 
 // ------------------------------------------------------------------ texts
@@ -26,7 +36,7 @@ const T = {
     g6t: 'Eigene Figuren', g6: 'Jede Figur als Bild-Sheet zum Bearbeiten, auch Digimon von DIM-Karten. Farben und Augen werden automatisch angepasst.',
     g9t: 'Spielstände und Besuche', g9: 'Spielstände sichern, einspielen und bearbeiten, Download-Inhalte einfügen. Besuche zwischen zwei Paradise über den Stecker oben, oder mit einem simulierten Besuch über den Dongle.',
     dropTitle: 'ROM hierher ziehen oder klicken',
-    dropText: 'Land, Water, Sky, Jade Forest, Tropical und Glacier werden erkannt.',
+    dropText: 'Land, Water, Sky, Jade Forest, Tropical und Glacier werden erkannt.', dropTextN: 'Land, Water, Sky, Jade Forest, Tropical, Glacier und Neon Planets werden erkannt.',
     f1t: 'Bleibt bei dir', f1: 'Das ROM wird nirgends hochgeladen. Alles läuft in diesem Browserfenster, auch ohne Internet.',
     f2t: 'Nichts Fremdes dabei', f2: 'Paramix Studio enthält kein ROM, keine Firmware und keine WAD. Alles kommt von deinen eigenen Geräten und Dateien.',
     f3t: 'Geprüft', f3: 'Prüfsummen werden neu gerechnet, geänderte Bilder vor dem Speichern noch einmal gelesen und jeder geschriebene Sektor auf dem Gerät gegengelesen.',
@@ -43,14 +53,24 @@ const T = {
     kWheel: 'Rad drücken', kRun: 'Laufen mit 2x Vorwärts', kInv: 'Rad andersherum', kFixed: 'Immer gleich: A+C Menü, B+C Karte. Ton an/aus: die Taste von "Waffe wechseln" halten und kurz aufs Rad drücken. Zurück: wie im Tab Menü unter "Zurück aus Programmen".',
     kOld: 'Dieses DOOM ist älter und kennt noch keine eigene Tastenbelegung. Mit der WAD neu einbauen.',
     help: 'Hilfe', helpTitle: 'So geht\'s', h1t: 'Ablauf', h1: '1. ROM öffnen (Datei vom eigenen Paradise) oder mit "Gerät" direkt auslesen.\n2. In den Tabs wählen, was hinein soll: Figuren, Emulatoren, Game Boy, Master System, Pokémon mini, DOOM, Wolfenstein, Menü.\n3. Speichern oder mit "Gerät" aufs Paradise schreiben. Mit "Spielstände behalten" bleibt der Spielstand auf dem Gerät.', h2t: 'Tasten am Paradise', hk1: 'A und C', hv1: 'auf dem Heimbildschirm: Menü oder Emulator starten', hk2: 'Rad lange (Tab Menü: änderbar)', hv2: 'Stand speichern und zurück ins Paradise', hk3: 'Rad kurz', hv3: 'T7Emu: Einstellungen und Figur', hk4: 'Rad in den ersten 3 s', hv4: 'gespeicherten Stand verwerfen (mit A bestätigen), der nächste Start beginnt frisch ab dem eigenen Spielstand des Tamas', hk5: 'B beim Einschalten', hv5: 'mit Autostart: Paradise oder Menü statt Hauptprogramm', hk6: 'Reset-Knopf', hv6: 'mit Autostart: das Hauptprogramm startet wieder', hk7: 'C beim Einschalten', hv7: 'Flash-App: das Gerät lässt sich mit "Gerät" neu schreiben (Notausgang)',  h3t: 'Uhr', h3: 'Mit "Uhr beim Start vom Paradise übernehmen" (Tab Emulator) stellt der Emulator bei jedem Start seine Uhr auf die Zeit des Paradise. Was dazwischen war, wird nicht nachgespielt. Die Uhr also am Paradise stellen.', h4t: 'Wieder reingehen', h4: 'Der Emulator macht genau dort weiter, wo du mit dem Rad rausgegangen bist. Der eigene Spielstand des Tamas bleibt auch dann, wenn der gespeicherte Stand verworfen wird.', h5t: 'Menü und Felder', h5: 'A und C auf dem Heimbildschirm. Rad wählt, B bestätigt, C geht zurück. Beim Feldwechsel wird der Spielstand des alten Felds gepackt und der des neuen zurückgeholt.\n6 Felder: Tropical und Glacier bekommen Land, Water und Sky aus deinem eigenen ROM, Jade Forest bekommt Sky. Im Spiel wechselt das Tama über Planet, Felder. DNA und Bewohner gehören zum jeweiligen Feld.', h8t: 'Startgerät', h8: 'Tab Menü, Startgerät: das Gerät startet ins Menü mit allen Programmen. Ohne Paradise bleibt fast der ganze Speicher für Programme, die Uhr wird im Menü gestellt. Der Stern wählt das Hauptprogramm, mit Autostart startet es beim Einschalten.', h9t: 'Notausgang', h9: 'Bleibt der Bildschirm schwarz oder hängt ein Programm: C halten und Batterien einsetzen (oder Reset-Knopf drücken). Die Flash-App startet, das Gerät lässt sich mit "Gerät" auslesen und neu schreiben. Bricht ein Schreiben ab, startet die Flash-App von selbst.', h6t: 'Spielstände sichern', h7t: 'Spielstand einspielen', h7: '1. ROM mit "Gerät" frisch auslesen (oder das zuletzt gelesene öffnen).\n2. Tab Spielstand: einspielen. Der Spielstand kommt zum passenden Programm.\n3. Mit "Spielstände behalten" aufs Gerät schreiben. Nur dieser Spielstand wird ersetzt, der Paradise-Spielstand und die der anderen Programme bleiben wie auf dem Gerät.\nOhne "Spielstände behalten" kommen alle Spielstände aus der Datei. Programme dazu oder weg besser in einem eigenen Schreiben, vorher alle Spielstände sichern.', h6: 'Tab Spielstand oder Gerät, "Spielstand sichern". Vor einem Wechsel des Emulators sichern, der alte Spielstand geht dabei verloren.', device: 'Gerät', devTitle: 'Gerät über UART', devHint: 'UART-Dongle mit 3,3 V an die drei Kontakte: links RX vom Dongle, Mitte GND, rechts TX vom Dongle. Am Paradise den Download-Bildschirm öffnen (Planet, A, Connect, Download, Download), dann Verbinden. Braucht Chrome oder Edge am Computer.',
+    mlOpen: 'My Lab ROM öffnen', mlWrite: 'My Lab aufs Paradise schreiben', mlSave: 'Image speichern',
+    mlHint: 'Dein eigenes My Lab ROM läuft auch auf dem Paradise. Flash-Bildschirm: C gedrückt halten und einschalten.',
+    mlProg: 'Programme dazu', mlProgClear: 'Programme entfernen', mlProgList: 'Programme: {l} (im My Lab Menü am Rad)', mlProgBad: '{f}: dieses Programm geht beim My Lab nicht', mlProgPort: 'Programme gehen nur beim originalen My Lab ROM dazu',
+    mlReady: 'My Lab {v} ist bereit für das Paradise.',
+    mlLoaded: 'My Lab {v}: {s} Bilder, {f} Figuren. Wird beim Speichern und Schreiben zum Paradise-Image.', mlOldPort: 'Dieses My Lab Image stammt aus einer anderen Studio-Version. Bitte das originale My Lab ROM öffnen.', mlProgBadK: 'DOOM, Wolfenstein und T18Emu gehen beim My Lab nicht.', mlEmuHint: 'Beim My Lab starten die Programme im Menü am Rad (PROGRAMS). Zurück aus dem Programm startet das My Lab neu.', ruleMyLab: 'My Lab: Bilder und Namen werden ins My Lab geschrieben, die Programme in den freien Speicher. Fortschritt und Einstellungen am Gerät bleiben.', segMl: 'My Lab mit Bildern', mlIsPort: 'Das ist schon ein My Lab für das Paradise.',
+    mlVersion: 'Diese My Lab Firmware geht noch nicht (nur v1.0.00).', mlNot: 'Das ist kein My Lab ROM.',
+    mlSure: 'Das Paradise bekommt die My Lab Firmware. Paradise-Spiel und Spielstand werden überschrieben. Zurück geht es nur mit deiner Sicherung: vorher "ROM auslesen" und die Datei aufheben. Weiter?',
+    mlDone: 'Fertig: {w} Sektoren geschrieben{k}. Paradise neu starten. Für den Flash-Bildschirm C gedrückt halten und einschalten.',
+    mlDev: 'My Lab', mlDevReal: 'My Lab (original, wird nicht beschrieben)', fl_realMyLab: 'das ist ein echtes My Lab mit eigener Firmware. Ein My Lab wird nie beschrieben, nur ausgelesen', fl_noteMyLab: 'auf dem Gerät war die My Lab Firmware, davon bleibt nichts',
+    fl_version: 'diese My Lab Firmware geht noch nicht (nur v1.0.00)', fl_adapter: 'der My Lab Anschluss fehlt im Studio',
     devConnect: 'Verbinden', devDump: 'ROM auslesen', devWrite: 'Neues ROM aufs Gerät schreiben', devOnly: 'Nur Änderungen schreiben', devKeep: 'Spielstände behalten', devStop: 'Abbrechen',
     devNoSerial: 'Dieser Browser kann nicht mit dem Dongle reden. Bitte Chrome oder Edge am Computer verwenden.', devNone: 'Nicht verbunden.',
     devOn: 'Verbunden: {ed}, {mb} MB{l}', devLoaded: ', Flash-App geladen', devReady: 'Bereit.', devNeedRom: 'Zum Schreiben zuerst ein ROM öffnen (oder auslesen).',
-    visTitle: 'Besuch simulieren (Paradise)', visStart: 'Starten', visStop: 'Beenden',
+    visTitle: 'Besuch simulieren (Paradise)', visStart: 'Starten', visStop: 'Beenden', visTitleG: 'Besuch und Geschenke simulieren (Paradise)', visModeP: 'Besuch', visModeG: 'Geschenk', visWhoOwn: 'Eigenes Tama', visWhoK: 'Kinder', visWhoT: 'Jugendliche', visWhoA: 'Erwachsene', visBreed: 'Nachwuchs annehmen (ab dem 2. Besuch)', visHintG: 'Das Studio spielt ein zweites Paradise. Dongle an den Kontakten, das Paradise läuft normal.\n1. Besuch (Ausgabe, Besucher) oder Geschenk wählen, Starten, Dongle wählen.\n2. Am Paradise: Planetenmenü, CONNECTION, PLAYDATE oder GIFTS, dann B. Beim Geschenk dort etwas aussuchen und nochmals B.\n«Verbinden» oben ist nur für das ROM, für den Besuch nicht drücken.', giftWait: 'Bereit. Am Paradise CONNECTION, GIFTS und B, ein Geschenk wählen, dann nochmals B.', giftPick: 'Das Paradise wählt sein Geschenk. Danach dort nochmals B.', giftDone: 'Geschenke getauscht. Vom Paradise kam: {n}.', giftNone: 'Zuerst ein ROM laden, die Geschenke kommen von dort.',
     visHint: 'Das Studio spielt ein zweites Paradise. Dongle an die Kontakte, das Paradise läuft normal.\n1. Edition wählen, Starten, Dongle wählen.\n2. Am Paradise: Planet-Menü, VERBINDUNG, PLAYDATE, dann B.\nOben "Verbinden" ist nur fürs ROM, für den Besuch nicht drücken.',
     visWait: 'Bereit als {ed}. Am Paradise PLAYDATE wählen und B drücken.', visRun: 'Verbunden, Daten werden getauscht…', visPlay: 'Die beiden spielen…',
     visDone: 'Besuch fertig ({ed}). Für den nächsten wieder B am Paradise.', visErr: 'Abgebrochen: {e}. Am Paradise nochmals B.', visBadKey: 'Das Paradise versteht die Daten nicht.',
-    phload: 'Flash-App laden', phread: 'Auslesen', phcompare: 'Vergleichen', phwrite: 'Schreiben', phcheck: 'Prüfen', phprepare: 'Vorbereiten',
+    etaLeft: 'noch etwa {t}', phload: 'Flash-App laden', phread: 'Auslesen', phcompare: 'Vergleichen', phwrite: 'Schreiben', phcheck: 'Prüfen', phprepare: 'Vorbereiten',
     devDumped: 'ROM ausgelesen und als {n} gespeichert. Es ist jetzt im Studio geöffnet.',
     devSure: 'Das neue ROM wird jetzt aufs Gerät geschrieben. Gerät während des Schreibens eingeschaltet lassen. Auf eigene Gefahr schreiben?',
     devSureFull: 'Ohne "Spielstände behalten" wird auch der Spielstand mit dem aus dem ROM überschrieben. Trotzdem schreiben?',
@@ -69,7 +89,7 @@ const T = {
     fl_noteDropped: 'das neue ROM hat kein Feld-Menü, die gespeicherten Felder auf dem Gerät fallen weg', fl_noteEdKept: 'das Gerät ist {d}, das neue ROM ist {r}: gleiche Firmware, Spielstand und Feld vom Gerät bleiben ({d})', fl_noteEmu: 'TamaEmu-Firmware neu gewählt, der Emulator startet frisch. Für ein Update das ROM nur öffnen und speichern',
     cleanOn: 'Ohne Paradise (Clean ROM)', cleanClock: 'Uhr beim Start stellen', cleanClockHint: 'Fehlt die Uhr (neue Batterien), fragt das Menü beim Einschalten danach. Ohne: Die Uhr stellst du im Menü unter SETTINGS oder in jedem Emulator selbst.', emuClockOff: 'Geht nur mit "Uhr beim Start stellen" (Tab Menü).', emuSess: 'Spielstand beim Verlassen merken', emuSessHint: 'Beim nächsten Start geht es genau dort weiter. Ohne: Das Spiel startet neu und lädt seinen eigenen Spielstand, wie das echte Gerät.', ruleClean: 'Ohne Paradise: alle Programme kommen ins Menü, fast der ganze Speicher ist für sie da.', cleanHint: 'Kein Paradise mehr auf dem Gerät, nur das Menü mit deinen Programmen. Fast die ganzen 16 MB sind frei.', cleanUse: 'Nach dem Einschalten kommt gleich das Menü. Beim ersten Start stellst du die Uhr, später unter SETTINGS. Zurück aus einem Programm wie gewohnt.', cleanWarn: 'Das Paradise und sein Spielstand gehen beim Schreiben verloren. Mach vorher eine Sicherung.', cleanNoDoom: 'DOOM geht noch nicht ohne Paradise. Bitte DOOM entfernen.', doomOne: 'DOOM geht nur einmal ins Menü.', cleanSure: 'Auf dem Gerät ist das Paradise. Es wird gelöscht, mit seinem Spielstand. Hast du eine Sicherung des Geräts? Weiter?', cleanLoaded: 'ROM ohne Paradise ({ed}) geladen: {n} Programme.',
     launchOn: 'Nur Startgerät für Programme', launchHint: 'Vom Paradise bleibt nur die Einrichtung (Sprache, Uhr, Weiter oder Neu). Danach kommt immer das Menü mit deinen Emulatoren und DOOM. Alle Bilder des Spiels fallen weg, das gibt etwa 5 MB mehr Platz.', launchUse: 'Nach dem Einschalten und dem Stellen der Uhr kommt das Menü. Rad wählt, B startet. Zurück aus einem Programm wie gewohnt, dann kommt wieder das Menü.', launchOld: 'Dieses ROM ist ein Startgerät. Für ein normales Paradise das Original-ROM laden.', launchNeed: 'Ein Startgerät braucht mindestens ein Programm (Emulator oder DOOM).', launchSix: 'Startgerät geht nicht mit eingebauten sechs Feldern. Bitte das Original-ROM laden.', planLaunch: 'Startgerät',
-    tabFeld: 'Menü', feldOn: 'Mehrere Spielstände (mit Feldwahl)', bagOn: 'Items und Tamapoints', tamaOn: 'Tama ändern (Stufe, Pflege, Figur)', gplayOn: 'Spielzeit gibt Tamapoints', gplayHint: 'DOOM, Wolfenstein, Game Boy, Master System, Pokémon mini und Arduboy: 10 Tamapoints pro Minute Spielzeit, beim Zurückkehren ins Paradise.', saveSlot: 'Spielstand {n}',
+    tabFeld: 'Menü', feldOn: 'Mehrere Spielstände (mit Feldwahl)', bagOn: 'Items und Tamapoints', tamaOn: 'Tama ändern (Stufe, Pflege und Autopflege, Figur)', tamaOnL: 'Tama ändern (Stufe, Aussehen, Pflege und Autopflege, Fortschritt)', gplayOn: 'Spielzeit gibt Tamapoints', gplayHint: 'DOOM, Wolfenstein, Game Boy, Master System, Pokémon mini und Arduboy: 10 Tamapoints pro Minute Spielzeit, beim Zurückkehren ins Paradise.', saveSlot: 'Spielstand {n}',
     sixOn: 'Alle 6 Felder', sixPick: 'Land-, Water- oder Sky-ROM wählen', sixHint: 'Holt Land, Water und Sky zu Tropical und Glacier dazu. Die Feldbilder kommen aus deinem eigenen Land-, Water- oder Sky-ROM. Die Lab-Spiele richten sich nach dem Feld, mit dem der Tama im Menü startet.',
     sixNeed: 'Für alle 6 Felder fehlt noch ein Land-, Water- oder Sky-ROM.', sixOk: 'Feldbilder aus {n} übernommen.', sixBad: '{n} ist kein Land-, Water- oder Sky-ROM.', sixIn: 'Alle 6 Felder sind eingebaut.', sixOff: 'Beim Speichern kommen Land, Water und Sky wieder raus. Mehrere Spielstände gehen weiterhin.', sixOffJ: 'Beim Speichern kommt Sky wieder raus. Mehrere Spielstände gehen weiterhin.', sixOffField: 'Das Gerät ist gerade auf {f}. Erst im Menü auf {s} wechseln.', sixOffSlots: 'Die im Menü gespeicherten Spielstände werden dabei gelöscht. Weiter?', sixFail: 'Felder nicht eingebaut: {e}', sixNoFw: 'Die Firmware dieses ROMs ist verändert, weitere Felder gehen hier nicht.', planSix: 'Mehr Felder', sixOnJ: 'Sky als 4. Feld', sixHintJ: 'Jade Forest hat die Sky-Bilder schon dabei.', sixInJ: 'Sky ist als 4. Feld eingebaut.', sixOld: 'Alle 6 Felder sind eingebaut, aber in einer älteren Version. Wähl dein Land-, Water- oder Sky-ROM, dann wird beim Speichern alles nachgerüstet.', sixOldJ: 'Sky ist eingebaut und wird beim Speichern auf den neuen Stand gebracht.', sixPlanet: 'Planet passend zum Feld', sixMenu: 'Spielmenü Felder: alle Felder ab Stufe 4', sixPlanetNeed: 'Zum Ändern dieser Einstellung braucht es nochmals dein Land-, Water- oder Sky-ROM.', sixApp: 'DOOM und Emulator passen nicht dazu',
     exitKey: 'Zurück aus Programmen', exitHint: 'Wie man aus allen Programmen (Emulatoren und Spiele) zum Paradise oder ins Menü zurückkommt.', exit0: 'Rad lange drücken', exit1: 'Rad und A halten', exit2: 'Rad und C halten', exit3: 'Rad 5 s drücken', feldHint: 'Kleines Menü im ROM: zwischen Spielständen wechseln (neuer Spielstand auf einem Feld nach Wahl), Items in die Tasche legen, Tamapoints setzen, Tama ändern.',
@@ -89,7 +109,7 @@ const T = {
     emuPick: 'Firmware oder ROM wählen', emuOff: 'Emulator entfernen',
     emuHint: 'Farb-Tamas (TamaEmu), Tama-Go und Friends (T7Emu), Meets und On (T18Emu), erste Tamagotchis und Digimon (V1Emu), Connection V3 (V3Emu). Das erste ist das Hauptprogramm, jedes weitere kommt ins Menü. Der volle Stern zeigt das Hauptprogramm, ein Klick auf einen leeren Stern macht ein anderes dazu. Die Dateien bringst du selbst mit.', t7Ok: 'V7-ROM erkannt (T7Emu). Es wird beim Speichern eingebaut.', t7OkFr: 'Tamagotchi Friends erkannt (T7Emu, Test). Es wird beim Speichern eingebaut. Figuren gibt es dafür keine.', t7Has: 'In diesem ROM ist T7Emu eingebaut.', t7HasFr: 'In diesem ROM ist T7Emu mit Tamagotchi Friends eingebaut.', t7Use: 'Starten: auf dem Heimbildschirm A und C zusammen halten. Zurück: Rad lange drücken (speichert). Rad kurz: Einstellungen und Figur. Hängt T7Emu: mit A und C starten, loslassen und in den ersten 3 Sekunden das Rad drücken und mit A bestätigen.', t7FigPick: 'Figuren hinzufügen', t7FigNone: 'Noch keine Figuren.', t7FigBad: '{f}: keine Figur.', t7FigFull: 'Kein Platz mehr für {f}.', t7FigMax: 'Kein Platz für weitere Figuren.', t7FigDup: '{f} ist schon dabei.', appPick: 'Weiteren Emulator dazu', appHint: 'Noch ein Tama-Go- oder Friends-ROM (T7Emu). Start über das Menü (A und C), dafür muss im Tab Menü etwas eingeschaltet sein.', appNone: 'Keine weiteren Emulatoren.', appBad: '{f}: kein Tama-Go- oder Friends-ROM.', appBadL: '{f}: weder Tama-Go-, Friends-ROM noch Farb-Tama- oder TG18-Firmware.', appT18One: 'T18Emu geht nur einmal pro ROM.', appHintL: 'Im Startgerät: Tama-Go- oder Friends-ROM, Farb-Tama-Firmware (TamaEmu) oder TG18-Firmware (T18Emu, nur einmal).', ruleLaunch: 'Startgerät: Emulatoren und DOOM passen zusammen, solange Platz frei ist.', appMax: 'Höchstens 12 weitere Emulatoren.', appNeedMenu: 'Weitere Emulatoren starten über das Menü: im Tab Menü Feldwechsel oder Items einschalten.', appFail: 'Weitere Emulatoren: {e}', appSix: 'Sechs Felder gehen nicht zusammen mit weiteren Emulatoren.', t7SaveBtn: 'T7Emu-Spielstand (.bin)', saveFor: 'Programm', saveMain: 'Haupt-Emulator', v1SaveBtn: 'V1Emu-Spielstand (.bin)', saveT18No: 'T18Emu: Spielstand sichern geht hier noch nicht.', saveNoBatt: 'Dieses Spiel hat keinen Spielstand auf dem Modul.', saveNone: 'Noch kein Spielstand.', saveWrongFile: 'Diese Datei passt nicht zu {n}.', saveCartIn: 'Spielstand für {n} übernommen. Jetzt das ROM speichern oder aufs Gerät schreiben. Ein gemerkter Spielzustand wird verworfen.', t7SaveXDone: 'Spielstand für {n} übernommen. Jetzt das ROM speichern oder aufs Gerät schreiben.', t7NoSave: 'Das Tama hat noch keinen Spielstand.', t7SaveInDone: 'T7Emu-Spielstand übernommen. Jetzt das ROM speichern oder aufs Gerät schreiben.', t7SaveNeed: 'T7Emu fehlt im ROM: zuerst im Tab Emulator das Tama-Go-ROM hinzufügen.', saveT18Need: 'T18Emu fehlt im ROM: zuerst im Tab Emulator die TG18-Firmware hinzufügen.', saveEmuAny: 'Emulator-Spielstand (.sav / .bin)',
     emuUse: 'Starten: auf dem Heimbildschirm A und C zusammen halten. Zurück: Rad lange drücken (speichert). Hängt TamaEmu: mit A und C starten, loslassen und in den ersten 3 Sekunden das Rad drücken und mit A bestätigen. Dann beginnt er neu ab dem eigenen Spielstand des Tamas.',
-    emuNone: 'Kein Emulator gewählt.', petT: 'Spielstand ändern', feldNeon: 'Neon Planets: die Planeten wechselt das Spiel selbst. Items, Tamapoints, Tama und Programme gehen.', neonSave: 'Neon Planets: Spielstände kann das Studio noch nicht bearbeiten.', petOpen: 'Paradise-Spielstand öffnen', petRom: 'Spielstand im ROM', petClose: 'Schliessen', petRomDone: 'Im ROM geändert. Jetzt das ROM speichern oder aufs Gerät schreiben (ohne "Spielstände behalten", sonst bleibt der Spielstand des Geräts).', petLevel: 'Stufe', petChar: 'Tama', petCare: 'Satt, glücklich, gesund', petSave: 'Geänderten Spielstand speichern', petKeep: 'unverändert', petKid: 'Kind', petYoung: 'Teen', petAdult: 'Erwachsen', petNow: 'Im Spielstand: Stufe {l}, Tama {c}, Hunger {h}/6, Laune {j}/20{s}.', petSick: ', krank', petOther: 'Der Spielstand ist für eine andere Ausgabe als das geladene ROM.', petNoSet: 'Im Spielstand fehlt der Einstellungsblock.', petDone: '{n} gespeichert. Mit "Spielstand aufs Gerät" übertragen.', petNothing: 'Nichts geändert.', tabSave: 'Spielstand', tabNames: 'Namen', cardNoChars: 'keine Figuren auf dieser Karte', noRoomFrag: 'Passt nicht zusammen: insgesamt wäre genug frei, aber nicht in einem Stück (die WAD von DOOM braucht ein grosses Stück am Stück). Ein Programm entfernen oder DOOM ohne Musik.', noRoomKB: 'Zu wenig Platz: es fehlen etwa {k} KB. Ein Programm entfernen. (Oben bleiben 64 KB für den Schreibschutz frei.)', noRoomAdd: '{n} hat keinen Platz mehr: es fehlen etwa {k} KB. (Oben bleiben 64 KB für den Schreibschutz frei.)', eyeMvT: 'Augen verschieben', mouthMvT: 'Mund verschieben', poseNr: 'Pose {i} von {n}', faceBig: 'Gross', faceSmall: 'Klein', poseOnly: 'Nur diese Pose', poseOnlyHint: 'Die Pfeile verschieben Augen oder Mund nur in der gezeigten Pose. Für eigene Figuren, bei denen einzelne Posen nicht passen.', eyeMvHint: 'Gilt auf dem Feld für Tamas, die nach dem Schreiben schlüpfen oder sich entwickeln. Die kleine Figur rückt halb so weit.', planEyes: 'Augen und Mund', namesHint: 'Namen ändern: Grossbuchstaben, Ziffern, Leerzeichen und . & \' ! ? /. Gilt für alle Sprachen mit lateinischer Schrift auf dem Gerät.', namesFields: 'Felder', namesChars: 'Tamas', namesItems: 'Items', namesFind: 'Suchen', namesUndo: 'Alle zurücksetzen', planNames: 'Namen', planNamesN: '{n} geändert', saveParaOut: 'Paradise-Spielstand (.tamasave)', saveEmuOut: 'TamaEmu-Spielstand (.sav)', saveInfo: 'Exportieren holt die Spielstände aus diesem ROM. Ein Emulator-Spielstand (TamaEmu .sav oder T7Emu .bin) kommt ins ROM, danach das ROM speichern oder aufs Gerät schreiben. Ein Paradise-Spielstand geht direkt aufs Gerät, dafür oben das Gerät verbinden.', saveOutT: 'Exportieren', saveInT: 'Einspielen', saveSecProg: 'Programme', saveSecPara: 'Paradise', saveParaOutB: 'Exportieren (.tamasave)', saveParaInB: 'Aufs Gerät schreiben (.tamasave)', saveProgInfo: 'Exportieren holt den Spielstand des gewählten Programms aus diesem ROM. Einspielen bringt ihn ins ROM, danach das ROM speichern oder aufs Gerät schreiben.', saveParaInfo: 'Exportieren holt den Paradise-Spielstand aus diesem ROM. Aufs Gerät schreiben geht direkt, dafür oben das Gerät verbinden. Platz: welcher Spielstand.', saveSlotL: 'Platz', slotLive: '{n} (aktiv)', slotEmpty: '{n} (leer)', slotNone: 'Auf diesem Platz ist kein Spielstand.', slotField: 'Der Spielstand ist für {a}, der Platz für {b}.', slotDevOther: 'Das Menü auf dem Gerät passt nicht zum geladenen ROM. Zuerst das ROM vom Gerät laden.', slotSure: 'Der Spielstand kommt auf dem Gerät nach {n} und ersetzt den dortigen. Weiter?', slotDone: 'Fertig: {n} auf dem Gerät ersetzt.', slotClearB: 'Platz leeren', slotClearSure: '{n} wird auf dem Gerät gelöscht. Dort startet danach ein neues Spiel, das Feld lässt sich wählen. Weiter?', slotClearDone: 'Fertig: {n} ist leer.', saveNoProg: 'Noch kein Programm im ROM. Ein TamaEmu-Spielstand bringt seinen Emulator mit, T7Emu und T18Emu zuerst im Tab Emulator hinzufügen.', saveBtnOut: 'Exportieren ({f})', saveBtnIn: 'Einspielen ({f})', saveEmuInDone: 'TamaEmu-Spielstand übernommen ({d}). Jetzt das ROM speichern oder aufs Gerät schreiben.', saveEmuOther: 'Im ROM ist TamaEmu für {a}, der Spielstand ist für {b}. Trotzdem übernehmen?', saveNoRoom: 'Für TamaEmu ist in diesem ROM kein Platz.', saveEmuBad: 'Das ist kein passender Spielstand für dieses Programm.', saveNoEmu: 'In diesem ROM ist kein Emulator.', saveDone: '{n} gespeichert.', saveNoClock: '{n} gespeichert. Die Uhr ist nicht dabei, in der App eventuell neu stellen.', devSaveRead: 'Spielstand sichern', devSaveWrite: 'Spielstand aufs Gerät', devSaveHint: 'Sichern holt den Paradise-Spielstand mit Uhr und den Spielstand von TamaEmu oder T7Emu. Aufs Gerät geht nur der Paradise-Spielstand.', devSaveSure: 'Der Spielstand wird auf das Gerät ({ed}) geschrieben und ersetzt den jetzigen. Weiter?', devSaveDone: 'Fertig: {w} Seiten geschrieben. {c} Das Gerät kann neu gestartet werden.', devSaveClock: 'Uhr übernommen.', devSaveClockNo: 'Die Uhr bitte am Gerät stellen.', devSaveGot: 'Gesichert: {n}.', fl_saveOtherEd: 'der Spielstand ist von einer anderen Ausgabe ({s}), das Gerät ist {d}', fl_saveFamily: 'der Spielstand passt nicht zu dieser Ausgabe', fl_saveNoSettings: 'im Spielstand fehlt der Einstellungsblock, das ist kein vollständiger Paradise-Spielstand', fl_saveOutside: '{n} Seiten liegen ausserhalb des Spielstands und werden nicht geschrieben', fl_saveIncomplete: 'der Spielstand enthält nicht alle Seiten, fehlende bleiben wie auf dem Gerät', emuUndo: 'Auswahl zurücknehmen', progMain: 'Start mit A und C', progMainL: 'Erster Eintrag im Menü', progMenu: 'Start im Menü', progGone: 'wird entfernt', progUndo: 'Zurücknehmen', progDel: 'Entfernen', progNone: 'Noch kein Emulator. Firmware oder ROM wählen, jedes weitere kommt ins Menü.', appBadMain: '{f}: Farb-Tama- und TG18-Firmware gehen als weiteres Programm nur im Startgerät. Sonst erst den Emulator oben mit × entfernen.', emuInList: 'Im ROM als weitere Programme: {n}. Nicht nochmals wählen.', doomLinkLess: ', mit DOOM {m} MB weniger', emuPack: 'Firmware packen', emuPackHint: 'Spart Platz (bei iD L rund 1 MB), dafür läuft das Spiel langsamer.', packWarn: 'Achtung: Die Firmware von {n} wird gepackt, damit sie Platz hat. Gepackt läuft das Spiel langsamer. Für volle Geschwindigkeit weniger Programme ins ROM nehmen und "Firmware packen" ausschalten.\n\nTrotzdem weiter?', savePackAsk: 'Mit diesem Spielstand passt die Firmware nur gepackt. Gepackt läuft das Spiel langsamer. "Firmware packen" einschalten und übernehmen?', packNeed: 'Diese Firmware passt hier nur gepackt: in der Zeile von TamaEmu "Firmware packen" einschalten.', packFew: 'Als Hauptprogramm passt die Firmware nur teilweise gepackt. An gewissen Stellen kann das Spiel deshalb langsamer sein. Ganz ungepackt läuft es im Startgerät als Programm im Menü.', packTip: ' Tipp: bei TamaEmu "Firmware packen" einschalten spart Platz.', emuNfc: '4U: NFC-Chip nachbilden', emuNfcHint: 'Das Menü reagiert auf einen Druck. Ohne Haken wie bisher.', emuClock: 'Uhr beim Start vom Paradise übernehmen', emuClockHint: 'Bei jedem Start gilt die Zeit des Paradise. Die Zeit dazwischen wird nicht nachgespielt.', emuAuto: 'Beim Einschalten starten', emuAutoHint: 'Rad lange drücken: zurück ins Paradise, es bleibt dort. Wieder in den Emulator: A und C oder Reset-Knopf.', autoHintL: 'Startet beim Einschalten statt des Menüs. B beim Einschalten halten: Menü.', emuHas: 'In diesem ROM ist ein Emulator eingebaut.', emuBig: 'Diese Firmware ist gross: der Feldwechsel im Menü hat daneben keinen Platz.', emuUp: 'Beim Speichern kommt die neue Emulator-Version hinein. Mit "Spielstände behalten" bleibt der Spielstand.',
+    emuNone: 'Kein Emulator gewählt.', petT: 'Spielstand ändern', feldNeon: 'Neon Planets: die Planeten wechselt das Spiel selbst. Items, Tamapoints, Tama und Programme gehen.', neonSave: 'Neon Planets: Spielstände kann das Studio noch nicht bearbeiten.', petOpen: 'Paradise-Spielstand öffnen', petRom: 'Spielstand im ROM', petClose: 'Schliessen', petRomDone: 'Im ROM geändert. Jetzt das ROM speichern oder aufs Gerät schreiben (ohne "Spielstände behalten", sonst bleibt der Spielstand des Geräts).', petLevel: 'Stufe', petChar: 'Tama', petCare: 'Satt, glücklich, gesund', petSave: 'Geänderten Spielstand speichern', petKeep: 'unverändert', petKid: 'Kind', petYoung: 'Teen', petAdult: 'Erwachsen', petNow: 'Im Spielstand: Stufe {l}, Tama {c}, Hunger {h}/6, Laune {j}/20{s}.', petSick: ', krank', petOther: 'Der Spielstand ist für eine andere Ausgabe als das geladene ROM.', petNoSet: 'Im Spielstand fehlt der Einstellungsblock.', petDone: '{n} gespeichert. Mit "Spielstand aufs Gerät" übertragen.', petNothing: 'Nichts geändert.', tabSave: 'Spielstand', tabNames: 'Namen', cardNoChars: 'keine Figuren auf dieser Karte', noRoomFrag: 'Passt nicht zusammen: insgesamt wäre genug frei, aber nicht in einem Stück (die WAD von DOOM braucht ein grosses Stück am Stück). Ein Programm entfernen oder DOOM ohne Musik.', noRoomKB: 'Zu wenig Platz: es fehlen etwa {k} KB. Ein Programm entfernen. (Oben bleiben 64 KB für den Schreibschutz frei.)', noRoomAdd: '{n} hat keinen Platz mehr: es fehlen etwa {k} KB. (Oben bleiben 64 KB für den Schreibschutz frei.)', eyeMvT: 'Augen verschieben', mouthMvT: 'Mund verschieben', poseNr: 'Pose {i} von {n}', faceBig: 'Gross', faceSmall: 'Klein', poseOnly: 'Nur diese Pose', poseOnlyHint: 'Die Pfeile verschieben Augen oder Mund nur in der gezeigten Pose. Für eigene Figuren, bei denen einzelne Posen nicht passen.', eyeMvHint: 'Gilt auf dem Feld für Tamas, die nach dem Schreiben schlüpfen oder sich entwickeln. Die kleine Figur rückt halb so weit.', planEyes: 'Augen und Mund', namesHint: 'Namen ändern: Grossbuchstaben, Ziffern, Leerzeichen und . & \' ! ? /. Gilt für alle Sprachen mit lateinischer Schrift auf dem Gerät.', namesFields: 'Felder', namesChars: 'Tamas', namesItems: 'Items', namesFind: 'Suchen', namesUndo: 'Alle zurücksetzen', planNames: 'Namen', planNamesN: '{n} geändert', saveParaOut: 'Paradise-Spielstand (.tamasave)', saveEmuOut: 'TamaEmu-Spielstand (.sav)', saveInfo: 'Exportieren holt die Spielstände aus diesem ROM. Ein Emulator-Spielstand (TamaEmu .sav oder T7Emu .bin) kommt ins ROM, danach das ROM speichern oder aufs Gerät schreiben. Ein Paradise-Spielstand geht direkt aufs Gerät, dafür oben das Gerät verbinden.', saveOutT: 'Exportieren', saveInT: 'Einspielen', saveSecProg: 'Programme', saveSecPara: 'Paradise', saveParaOutB: 'Exportieren (.tamasave)', saveParaInB: 'Aufs Gerät schreiben (.tamasave)', saveProgInfo: 'Exportieren holt den Spielstand des gewählten Programms aus diesem ROM. Einspielen bringt ihn ins ROM, danach das ROM speichern oder aufs Gerät schreiben.', saveParaInfo: 'Exportieren holt den Paradise-Spielstand aus diesem ROM. Aufs Gerät schreiben geht direkt, dafür oben das Gerät verbinden. Platz: welcher Spielstand.', saveSlotL: 'Platz', slotLive: '{n} (aktiv)', slotEmpty: '{n} (leer)', slotNone: 'Auf diesem Platz ist kein Spielstand.', slotField: 'Der Spielstand ist für {a}, der Platz für {b}.', slotDevOther: 'Das Menü auf dem Gerät passt nicht zum geladenen ROM. Zuerst das ROM vom Gerät laden.', slotSure: 'Der Spielstand kommt auf dem Gerät nach {n} und ersetzt den dortigen. Weiter?', slotDone: 'Fertig: {n} auf dem Gerät ersetzt.', slotClearB: 'Platz leeren', slotClearSure: '{n} wird auf dem Gerät gelöscht. Dort startet danach ein neues Spiel, das Feld lässt sich wählen. Weiter?', slotClearDone: 'Fertig: {n} ist leer.', saveNoProg: 'Noch kein Programm im ROM. Ein TamaEmu-Spielstand bringt seinen Emulator mit, T7Emu und T18Emu zuerst im Tab Emulator hinzufügen.', saveBtnOut: 'Exportieren ({f})', saveBtnIn: 'Einspielen ({f})', saveEmuInDone: 'TamaEmu-Spielstand übernommen ({d}). Jetzt das ROM speichern oder aufs Gerät schreiben.', saveEmuOther: 'Im ROM ist TamaEmu für {a}, der Spielstand ist für {b}. Trotzdem übernehmen?', saveNoRoom: 'Für TamaEmu ist in diesem ROM kein Platz.', saveEmuBad: 'Das ist kein passender Spielstand für dieses Programm.', saveNoEmu: 'In diesem ROM ist kein Emulator.', saveDone: '{n} gespeichert.', saveNoClock: '{n} gespeichert. Die Uhr ist nicht dabei, in der App eventuell neu stellen.', devSaveRead: 'Spielstand sichern', devSaveWrite: 'Spielstand aufs Gerät', devSaveHint: 'Sichern holt den Paradise-Spielstand mit Uhr und den Spielstand von TamaEmu oder T7Emu. Aufs Gerät geht nur der Paradise-Spielstand.', clkRead: 'Uhr lesen', clkSync: 'Zeit vom Computer', clkSet: 'Uhr stellen', clkNow: 'Uhr im Gerät: {t}', clkNo: 'Die Uhr lässt sich nicht lesen. Das Spiel braucht einen Spielstand mit gestellter Uhr.', clkSure: 'Uhr im Gerät auf {t} stellen?', clkDone: 'Uhr gestellt: {t}', clkSame: 'Die Uhr stimmt schon.', clkRange: 'Diese Zeit geht nicht.', clkFail: 'Die neue Uhrzeit liess sich nicht bestätigen.', devSaveSure: 'Der Spielstand wird auf das Gerät ({ed}) geschrieben und ersetzt den jetzigen. Weiter?', devSaveDone: 'Fertig: {w} Seiten geschrieben. {c} Das Gerät kann neu gestartet werden.', devSaveClock: 'Uhr übernommen.', devSaveClockNo: 'Die Uhr bitte am Gerät stellen.', devSaveGot: 'Gesichert: {n}.', fl_saveOtherEd: 'der Spielstand ist von einer anderen Ausgabe ({s}), das Gerät ist {d}', fl_saveFamily: 'der Spielstand passt nicht zu dieser Ausgabe', fl_saveNoSettings: 'im Spielstand fehlt der Einstellungsblock, das ist kein vollständiger Paradise-Spielstand', fl_saveOutside: '{n} Seiten liegen ausserhalb des Spielstands und werden nicht geschrieben', fl_saveIncomplete: 'der Spielstand enthält nicht alle Seiten, fehlende bleiben wie auf dem Gerät', emuUndo: 'Auswahl zurücknehmen', progMain: 'Start mit A und C', progMainL: 'Erster Eintrag im Menü', progMenu: 'Start im Menü', progGone: 'wird entfernt', progUndo: 'Zurücknehmen', progDel: 'Entfernen', progNone: 'Noch kein Emulator. Firmware oder ROM wählen, jedes weitere kommt ins Menü.', appBadMain: '{f}: Farb-Tama- und TG18-Firmware gehen als weiteres Programm nur im Startgerät. Sonst erst den Emulator oben mit × entfernen.', emuInList: 'Im ROM als weitere Programme: {n}. Nicht nochmals wählen.', doomLinkLess: ', mit DOOM {m} MB weniger', emuPack: 'Firmware packen', emuPackHint: 'Spart Platz (bei iD L rund 1 MB), dafür läuft das Spiel langsamer.', packWarn: 'Achtung: Die Firmware von {n} wird gepackt, damit sie Platz hat. Gepackt läuft das Spiel langsamer. Für volle Geschwindigkeit weniger Programme ins ROM nehmen und "Firmware packen" ausschalten.\n\nTrotzdem weiter?', savePackAsk: 'Mit diesem Spielstand passt die Firmware nur gepackt. Gepackt läuft das Spiel langsamer. "Firmware packen" einschalten und übernehmen?', packNeed: 'Diese Firmware passt hier nur gepackt: in der Zeile von TamaEmu "Firmware packen" einschalten.', packSpare: 'TamaEmu hat kaum noch Platz für das, was das Spiel speichert. In der Zeile von TamaEmu "Firmware packen" einschalten und nochmals speichern.', packFew: 'Als Hauptprogramm passt die Firmware nur teilweise gepackt. An gewissen Stellen kann das Spiel deshalb langsamer sein. Ganz ungepackt läuft es im Startgerät als Programm im Menü.', packTip: ' Tipp: bei TamaEmu "Firmware packen" einschalten spart Platz.', emuNfc: '4U: NFC-Chip nachbilden', emuNfcHint: 'Das Menü reagiert auf einen Druck. Ohne Haken wie bisher.', emuClock: 'Uhr beim Start vom Paradise übernehmen', emuClockHint: 'Bei jedem Start gilt die Zeit des Paradise. Die Zeit dazwischen wird nicht nachgespielt.', emuAuto: 'Beim Einschalten starten', emuAutoHint: 'Rad lange drücken: zurück ins Paradise, es bleibt dort. Wieder in den Emulator: A und C oder Reset-Knopf.', autoHintL: 'Startet beim Einschalten statt des Menüs. B beim Einschalten halten: Menü.', emuHas: 'In diesem ROM ist ein Emulator eingebaut.', emuBig: 'Diese Firmware ist gross: der Feldwechsel im Menü hat daneben keinen Platz.', emuUp: 'Beim Speichern kommt die neue Emulator-Version hinein. Mit "Spielstände behalten" bleibt der Spielstand.',
     emuOk: 'Firmware erkannt ({size}). Sie wird beim Speichern eingebaut.', emuBad: 'Firmware nicht erkannt: {e}', t18Ok: 'TG18-Firmware erkannt (T18Emu, Meets/On). Sie wird beim Speichern eingebaut.', t18Has: 'In diesem ROM ist T18Emu eingebaut.', t18Use: 'Starten: auf dem Heimbildschirm A und C zusammen halten. Zurück: Rad lange drücken (speichert). Hängt T18Emu: mit A und C starten, loslassen, in den ersten 3 Sekunden das Rad drücken und mit A bestätigen. Dann startet die Firmware neu ab ihrem eigenen Spielstand. Experimentell: das Tama läuft noch langsamer als echt.',
     emuGone: 'Emulator wird beim Speichern entfernt.', emuMissing: 'In dieser Ausgabe fehlt das Emulator-Programm.',
     emuFail: 'Emulator nicht eingebaut: {e}', savedEmu: 'Gespeichert: {name}',
@@ -146,7 +166,7 @@ const T = {
     g6t: 'Your own characters', g6: 'Every character as an image sheet to edit, Digimon from DIM cards too. Colours and eyes are fitted automatically.',
     g9t: 'Saves and visits', g9: 'Back up, restore and edit saves, add download content. Visits between two Paradise through the plug at the top, or a simulated visit over the dongle.',
     dropTitle: 'Drop a ROM here or click',
-    dropText: 'Land, Water, Sky, Jade Forest, Tropical and Glacier are recognised.',
+    dropText: 'Land, Water, Sky, Jade Forest, Tropical and Glacier are recognised.', dropTextN: 'Land, Water, Sky, Jade Forest, Tropical, Glacier and Neon Planets are recognised.',
     f1t: 'Stays on your computer', f1: 'The ROM is never uploaded. Everything runs in this browser tab, even offline.',
     f2t: 'Nothing borrowed inside', f2: 'Paramix Studio contains no ROM, no firmware and no WAD. Everything comes from your own devices and files.',
     f3t: 'Checked', f3: 'Checksums are recalculated, changed images are read back before saving and every sector written to the device is verified.',
@@ -163,14 +183,24 @@ const T = {
     kWheel: 'Wheel press', kRun: 'Run with 2x forward', kInv: 'Wheel reversed', kFixed: 'Always the same: A+C menu, B+C map. Sound on/off: hold the "Change weapon" key and press the wheel briefly. Back: as set in the Menu tab under "Back from programs".',
     kOld: 'This DOOM is older and has no own button layout yet. Build it in again with the WAD.',
     help: 'Help', helpTitle: 'How it works', h1t: 'Steps', h1: '1. Open a ROM (file of your own Paradise) or read it straight from the device with "Device".\n2. Choose in the tabs what goes in: figures, emulators, Game Boy, Master System, Pokémon mini, DOOM, Wolfenstein, menu.\n3. Save, or write it to the Paradise with "Device". With "Keep saves" the save on the device stays.', h2t: 'Buttons on the Paradise', hk1: 'A and C', hv1: 'on the home screen: start the menu or the emulator', hk2: 'Wheel long (tab Menu: can be changed)', hv2: 'save the state and go back to the Paradise', hk3: 'Wheel short', hv3: 'T7Emu: settings and figure', hk4: 'Wheel in the first 3 s', hv4: 'drop the saved state (confirm with A), the next start begins fresh from the Tama\'s own save', hk5: 'B when switching on', hv5: 'with autostart: Paradise or menu instead of the main program', hk6: 'Reset button', hv6: 'with autostart: the main program starts again', hk7: 'C when switching on', hv7: 'flash app: the device can be written again with "Device" (way back)',  h3t: 'Clock', h3: 'With "Take the clock from the Paradise at the start" (tab Emulator) the emulator sets its clock to the Paradise\'s time at every start. The time in between is not played through. So set the clock on the Paradise.', h4t: 'Coming back', h4: 'The emulator continues exactly where you left with the wheel. The Tama\'s own save stays even when the saved state is dropped.', h5t: 'Menu and fields', h5: 'A and C on the home screen. The wheel selects, B confirms, C goes back. Switching the field packs the save of the old field and brings back the one of the new field.\n6 fields: Tropical and Glacier get Land, Water and Sky from your own ROM, Jade Forest gets Sky. In the game the Tama moves through Planet, Fields. DNA and residents belong to their field.', h8t: 'Start device', h8: 'Tab Menu, start device: the device starts into the menu with all programs. Without the Paradise almost the whole memory is for programs, the clock is set in the menu. The star picks the main program, with autostart it starts when switching on.', h9t: 'Way back', h9: 'If the screen stays black or a program hangs: hold C and put the batteries in (or press the reset button). The flash app starts, the device can be read and written again with "Device". If a write is cut off, the flash app starts by itself.', h6t: 'Backing up saves', h7t: 'Importing a save', h7: '1. Read the ROM fresh with "Device" (or open the one you read last).\n2. Tab Save: import. The save goes to the program it belongs to.\n3. Write to the device with "Keep saves". Only this save is replaced, the Paradise save and those of the other programs stay as on the device.\nWithout "Keep saves" every save comes from the file. Add or remove programs in a write of its own, back up all saves first.', h6: 'Tab Save, or Device, "Back up save". Back up before changing the emulator, the old save is lost then.', device: 'Device', devTitle: 'Device over UART', devHint: 'UART dongle with 3.3 V on the three contacts: left RX from the dongle, middle GND, right TX from the dongle. Open the download screen on the Paradise (Planet, A, Connect, Download, Download), then Connect. Needs Chrome or Edge on a computer.',
+    mlOpen: 'Open My Lab ROM', mlWrite: 'Write My Lab to the Paradise', mlSave: 'Save image',
+    mlHint: 'Your own My Lab ROM also runs on the Paradise. Flash screen: hold C while switching on.',
+    mlProg: 'Add programs', mlProgClear: 'Remove programs', mlProgList: 'Programs: {l} (in the My Lab menu on the wheel)', mlProgBad: '{f}: this program does not work with the My Lab', mlProgPort: 'Programs can only be added to the original My Lab ROM',
+    mlReady: 'My Lab {v} is ready for the Paradise.',
+    mlLoaded: 'My Lab {v}: {s} pictures, {f} characters. Becomes a Paradise image when saved or written.', mlOldPort: 'This My Lab image comes from another Studio version. Please open the original My Lab ROM.', mlProgBadK: 'DOOM, Wolfenstein and T18Emu do not work with the My Lab.', mlEmuHint: 'On the My Lab the programs start from the wheel menu (PROGRAMS). Going back from a program starts the My Lab again.', ruleMyLab: 'My Lab: pictures and names go into the My Lab, the programs into the free flash. Progress and settings on the device stay.', segMl: 'My Lab with pictures', mlIsPort: 'This is already a My Lab for the Paradise.',
+    mlVersion: 'This My Lab firmware does not work yet (only v1.0.00).', mlNot: 'This is not a My Lab ROM.',
+    mlSure: 'The Paradise gets the My Lab firmware. The Paradise game and its save are overwritten. The only way back is your backup: "Read ROM" first and keep the file. Go on?',
+    mlDone: 'Done: {w} sectors written{k}. Restart the Paradise. For the flash screen hold C while switching on.',
+    mlDev: 'My Lab', mlDevReal: 'My Lab (original, never written)', fl_realMyLab: 'this is a real My Lab with its own firmware. A My Lab is never written, only read', fl_noteMyLab: 'the device had the My Lab firmware, nothing of it is kept',
+    fl_version: 'this My Lab firmware does not work yet (only v1.0.00)', fl_adapter: 'the My Lab adapter is missing in the Studio',
     devConnect: 'Connect', devDump: 'Read ROM', devWrite: 'Write new ROM to the device', devOnly: 'Only write changes', devKeep: 'Keep saves', devStop: 'Cancel',
     devNoSerial: 'This browser cannot talk to the dongle. Please use Chrome or Edge on a computer.', devNone: 'Not connected.',
     fl_noRescueRoom: 'No room for the write protection (rescue start, top 64 KB of the flash). Nothing was written. Remove a program from the start device and write again.', plHint: 'Prolific adapter (PL2303): newer Windows drivers block older and copied PL2303 chips, then no data gets through. Fix: pick the older Prolific driver 3.3.2.x in the Device Manager, or use an adapter with CH340 or CP2102.', resOn: 'Write protection on: if a write is cut off, the device starts in the flash screen.', resModeGo: 'The last write was cut off. The device is in the flash screen and waits. Press "Continue writing".', resModeRom: 'The last write was cut off. The device is in the flash screen and waits. Open the ROM again (or your backup) and write it to the device.', resResume: 'Continue writing', resHalf: 'The last write did not finish. Press "Continue writing" so everything fits together again.', resResumed: 'Done: {w} sectors written. Switch the Paradise off and on.', resTest: 'Test rescue start', resBack: 'Write header back', resSure: 'Test: the rescue start goes to 0xFF0000, then the device header (sector 0) is cleared. Then switch the Paradise off and on. If the flash screen appears, connect here and "Write header back". If it does not, the device will not start without your own flash tool. Go on?', resCleared: 'Header cleared. Switch the Paradise off and on. Flash screen there? Then connect and "Write header back".', resBackDone: 'Header written back. Switch the Paradise off and on: it starts normally again.', resNoHdr: 'No header kept.', devOn: 'Connected: {ed}, {mb} MB{l}', devLoaded: ', flash app loaded', devReady: 'Ready.', devNeedRom: 'To write, open a ROM first (or read one).',
-    visTitle: 'Simulate a visit (Paradise)', visStart: 'Start', visStop: 'Stop',
+    visTitle: 'Simulate a visit (Paradise)', visStart: 'Start', visStop: 'Stop', visTitleG: 'Simulate visits and gifts (Paradise)', visModeP: 'Visit', visModeG: 'Gift', visWhoOwn: 'Own Tama', visWhoK: 'Kids', visWhoT: 'Teens', visWhoA: 'Adults', visBreed: 'Accept breeding (from the 2nd visit)', visHintG: 'The Studio plays a second Paradise. Dongle on the contacts, the Paradise runs normally.\n1. Choose visit (edition, visitor) or gift, Start, choose the dongle.\n2. On the Paradise: planet menu, CONNECTION, PLAYDATE or GIFTS, then B. For a gift pick something there and press B again.\n"Connect" above is only for the ROM, do not press it for a visit.', giftWait: 'Ready. On the Paradise CONNECTION, GIFTS and B, pick a gift, then B again.', giftPick: 'The Paradise picks its gift. Then press B there again.', giftDone: 'Gifts exchanged. From the Paradise came: {n}.', giftNone: 'Load a ROM first, the gifts come from there.',
     visHint: 'The Studio plays a second Paradise. Dongle on the contacts, the Paradise runs normally.\n1. Choose the edition, Start, choose the dongle.\n2. On the Paradise: planet menu, CONNECTION, PLAYDATE, then B.\n"Connect" above is only for the ROM, do not press it for a visit.',
     visWait: 'Ready as {ed}. On the Paradise choose PLAYDATE and press B.', visRun: 'Connected, exchanging data…', visPlay: 'The two are playing…',
     visDone: 'Visit done ({ed}). For the next one press B on the Paradise again.', visErr: 'Stopped: {e}. Press B on the Paradise again.', visBadKey: 'The Paradise does not understand the data.',
-    phload: 'Loading flash app', phread: 'Reading', phcompare: 'Comparing', phwrite: 'Writing', phcheck: 'Checking', phprepare: 'Preparing',
+    etaLeft: 'about {t} left', phload: 'Loading flash app', phread: 'Reading', phcompare: 'Comparing', phwrite: 'Writing', phcheck: 'Checking', phprepare: 'Preparing',
     devDumped: 'ROM read and saved as {n}. It is now open in the Studio.',
     devSure: 'The new ROM is written to the device now. Keep the device switched on while writing. Write at your own risk?',
     devSureFull: 'Without "Keep saves" the save on the device is replaced by the one in the ROM. Write anyway?',
@@ -179,7 +209,7 @@ const T = {
     devSame: 'Nothing to write, the device already has this ROM.', devErr: 'Error: {e}', devCancelled: 'Cancelled.',
     cleanOn: 'Without the Paradise (clean ROM)', cleanClock: 'Set the clock at the start', cleanClockHint: 'When the clock is missing (new batteries), the menu asks for it when switched on. Without: set the clock in the menu under SETTINGS or in each emulator itself.', emuClockOff: 'Only with "Set the clock at the start" (tab Menu).', emuSess: 'Remember where you left off', emuSessHint: 'The next start continues right there. Without: the game starts anew and loads its own save, as the real device does.', ruleClean: 'Without the Paradise: all programs go to the menu, almost the whole flash is theirs.', cleanHint: 'No Paradise on the device any more, only the menu with your programs. Almost the whole 16 MB is free.', cleanUse: 'After switching on the menu comes up right away. On the first start you set the clock, later under SETTINGS. Leave a program as usual.', cleanWarn: 'The Paradise and its save are lost when writing. Make a backup first.', cleanNoDoom: 'DOOM does not work without the Paradise yet. Please remove DOOM.', doomOne: 'DOOM goes into the menu only once.', cleanSure: 'The device has the Paradise on it. It is deleted, with its save. Do you have a backup of the device? Go on?', cleanLoaded: 'ROM without the Paradise ({ed}) loaded: {n} programs.',
     launchOn: 'Start device for programs only', launchHint: 'Only the setup of the Paradise stays (language, clock, continue or new). After it the menu with your emulators and DOOM always comes up. All pictures of the game go, which gives about 5 MB more room.', launchUse: 'After switching on and setting the clock the menu comes up. Wheel selects, B starts. Leave a program as usual, then the menu comes up again.', launchOld: 'This ROM is a start device. Load the original ROM for a normal Paradise.', launchNeed: 'A start device needs at least one program (emulator or DOOM).', launchSix: 'A start device does not go with six fields built in. Please load the original ROM.', planLaunch: 'Start device',
-    tabFeld: 'Menu', feldOn: 'Several saves (with field choice)', bagOn: 'Items and Tamapoints', tamaOn: 'Change Tama (level, care, character)', gplayOn: 'Play time earns Tamapoints', gplayHint: 'DOOM, Wolfenstein, Game Boy, Master System, Pokémon mini and Arduboy: 10 Tamapoints per minute of play, when going back to the Paradise.', saveSlot: 'Save {n}',
+    tabFeld: 'Menu', feldOn: 'Several saves (with field choice)', bagOn: 'Items and Tamapoints', tamaOn: 'Change Tama (level, care and auto care, character)', tamaOnL: 'Change Tama (level, look, care and auto care, progress)', gplayOn: 'Play time earns Tamapoints', gplayHint: 'DOOM, Wolfenstein, Game Boy, Master System, Pokémon mini and Arduboy: 10 Tamapoints per minute of play, when going back to the Paradise.', saveSlot: 'Save {n}',
     sixOn: 'All 6 fields', sixPick: 'Choose Land, Water or Sky ROM', sixHint: 'Adds Land, Water and Sky to Tropical and Glacier. The field pictures come from your own Land, Water or Sky ROM. The lab games follow the field the Tama starts with in the menu.',
     sixNeed: 'All 6 fields still need a Land, Water or Sky ROM.', sixOk: 'Field pictures taken from {n}.', sixBad: '{n} is not a Land, Water or Sky ROM.', sixIn: 'All 6 fields are built in.', sixOff: 'Saving takes Land, Water and Sky out again. Several saves keep working.', sixOffJ: 'Saving takes Sky out again. Several saves keep working.', sixOffField: 'The device is on {f} now. First switch to {s} in the menu.', sixOffSlots: 'The saves stored in the menu are deleted. Continue?', sixFail: 'Fields not built in: {e}', sixNoFw: 'The firmware of this ROM is changed, more fields do not work here.', planSix: 'More fields', sixOnJ: 'Sky as 4th field', sixHintJ: 'Jade Forest already has the Sky pictures.', sixInJ: 'Sky is built in as the 4th field.', sixOld: 'All 6 fields are built in, but an older version. Choose your Land, Water or Sky ROM and everything is updated when you save.', sixOldJ: 'Sky is built in and is updated when you save.', sixPlanet: 'Planet to match the field', sixMenu: 'Game menu Fields: all fields from level 4', sixPlanetNeed: 'Changing this setting needs your Land, Water or Sky ROM again.', sixApp: 'DOOM and the emulator do not fit with it',
     exitKey: 'Back from programs', exitHint: 'How to get from all programs (emulators and games) back to the Paradise or the menu.', exit0: 'Hold the wheel', exit1: 'Hold wheel and A', exit2: 'Hold wheel and C', exit3: 'Hold the wheel 5 s', feldHint: 'Small menu in the ROM: switch between saves (a new save on a field of your choice), put items in the bag, set Tamapoints, change the Tama.',
@@ -199,7 +229,7 @@ const T = {
     emuPick: 'Choose firmware or ROM', emuOff: 'Remove emulator',
     emuHint: 'Colour tamas (TamaEmu), Tama-Go and Friends (T7Emu), Meets and On (T18Emu), first Tamagotchis and Digimon (V1Emu), Connection V3 (V3Emu). The first is the main program, every further one goes to the menu. The filled star marks the main program, a click on an empty star makes another one the main program. Bring your own files.', t7Ok: 'V7 ROM recognised (T7Emu). It is built in on save.', t7OkFr: 'Tamagotchi Friends recognised (T7Emu, test). It is built in on save. There are no figures for it.', t7Has: 'This ROM contains T7Emu.', t7HasFr: 'This ROM contains T7Emu with Tamagotchi Friends.', t7Use: 'Start: hold A and C together on the home screen. Back: hold the wheel (saves). Wheel short: settings and figure. If T7Emu hangs: start with A and C, release them and press the wheel within the first 3 seconds and confirm with A.', t7FigPick: 'Add figures', t7FigNone: 'No figures yet.', t7FigBad: '{f}: not a figure.', t7FigFull: 'No room left for {f}.', t7FigMax: 'No room for more figures.', t7FigDup: '{f} is already in.', appPick: 'Add another emulator', appHint: 'One more Tama-Go or Friends ROM (T7Emu). Started from the menu (A and C), so something in the Menu tab must be switched on.', appNone: 'No other emulators.', appBad: '{f}: not a Tama-Go or Friends ROM.', appBadL: '{f}: neither a Tama-Go or Friends ROM nor a colour Tama or TG18 firmware.', appT18One: 'T18Emu goes only once per ROM.', appHintL: 'In a start device: Tama-Go or Friends ROM, colour Tama firmware (TamaEmu) or TG18 firmware (T18Emu, once only).', ruleLaunch: 'Start device: emulators and DOOM fit together as long as there is room.', appMax: 'At most 12 more emulators.', appNeedMenu: 'More emulators start from the menu: switch on the field switch or items in the Menu tab.', appFail: 'More emulators: {e}', appSix: 'Six fields do not go together with more emulators.', t7SaveBtn: 'T7Emu save (.bin)', saveFor: 'Program', saveMain: 'Main emulator', v1SaveBtn: 'V1Emu save (.bin)', saveT18No: 'T18Emu: backing up its save is not possible here yet.', saveNoBatt: 'This game keeps no save on its cartridge.', saveNone: 'No save yet.', saveWrongFile: 'This file does not fit {n}.', saveCartIn: 'Save for {n} taken over. Now save the ROM or write it to the device. A kept game state is dropped.', t7SaveXDone: 'Save for {n} taken over. Now save the ROM or write it to the device.', t7NoSave: 'The Tama has no save yet.', t7SaveInDone: 'T7Emu save taken over. Now save the ROM or write it to the device.', t7SaveNeed: 'T7Emu is missing in the ROM: add the Tama-Go ROM in the Emulator tab first.', saveT18Need: 'T18Emu is missing in the ROM: add the TG18 firmware in the Emulator tab first.', saveEmuAny: 'Emulator save (.sav / .bin)',
     emuUse: 'Start: hold A and C together on the home screen. Back: hold the wheel (saves). If TamaEmu hangs: start with A and C, release them and press the wheel within the first 3 seconds and confirm with A. It then starts over from the save the Tama keeps itself.',
-    emuNone: 'No emulator chosen.', petT: 'Change save', feldNeon: 'Neon Planets: the game switches its planets itself. Items, Tamapoints, Tama and programs work.', neonSave: 'Neon Planets: the Studio cannot edit its saves yet.', petOpen: 'Open Paradise save', petRom: 'Save in the ROM', petClose: 'Close', petRomDone: 'Changed in the ROM. Now save the ROM or write it to the device (without "Keep saves", otherwise the device keeps its save).', petLevel: 'Level', petChar: 'Tama', petCare: 'Fed, happy, healthy', petSave: 'Save changed save', petKeep: 'unchanged', petKid: 'Kid', petYoung: 'Teen', petAdult: 'Adult', petNow: 'In the save: level {l}, Tama {c}, hunger {h}/6, happiness {j}/20{s}.', petSick: ', sick', petOther: 'The save is for another edition than the loaded ROM.', petNoSet: 'The settings block is missing in the save.', petDone: '{n} saved. Send it with "Save to device".', petNothing: 'Nothing changed.', tabSave: 'Save', tabNames: 'Names', cardNoChars: 'no characters on this card', noRoomFrag: 'Does not fit together: there would be enough room in total, but not in one piece (the DOOM WAD needs one big piece). Remove a program or build DOOM without music.', noRoomKB: 'Not enough room: about {k} KB missing. Remove a program. (The top 64 KB stay free for the write protection.)', noRoomAdd: 'No room left for {n}: about {k} KB missing. (The top 64 KB stay free for the write protection.)', eyeMvT: 'Move the eyes', mouthMvT: 'Move the mouth', poseNr: 'Pose {i} of {n}', faceBig: 'Big', faceSmall: 'Small', poseOnly: 'This pose only', poseOnlyHint: 'The arrows move eyes or mouth only in the pose shown. For your own figures where single poses do not fit.', eyeMvHint: 'Applies on the field to Tamas that hatch or grow after writing. The small figure moves half as far.', planEyes: 'Eyes and mouth', namesHint: 'Change names: capitals, digits, space and . & \' ! ? /. Applies to every language with Latin letters on the device.', namesFields: 'Fields', namesChars: 'Tamas', namesItems: 'Items', namesFind: 'Search', namesUndo: 'Reset all', planNames: 'Names', planNamesN: '{n} changed', saveParaOut: 'Paradise save (.tamasave)', saveEmuOut: 'TamaEmu save (.sav)', saveInfo: 'Export takes the saves out of this ROM. An emulator save (TamaEmu .sav or T7Emu .bin) goes into the ROM, then save the ROM or write it to the device. A Paradise save goes straight to the device, connect it above for that.', saveOutT: 'Export', saveInT: 'Import', saveSecProg: 'Programs', saveSecPara: 'Paradise', saveParaOutB: 'Export (.tamasave)', saveParaInB: 'Write to device (.tamasave)', saveProgInfo: 'Export takes the save of the chosen program out of this ROM. Import puts it into the ROM, then save the ROM or write it to the device.', saveParaInfo: 'Export takes the Paradise save out of this ROM. Write to device goes straight to the device, connect it above for that. Slot: which save.', saveSlotL: 'Slot', slotLive: '{n} (active)', slotEmpty: '{n} (empty)', slotNone: 'There is no save in this slot.', slotField: 'The save is for {a}, the slot for {b}.', slotDevOther: 'The menu on the device does not match the loaded ROM. Load the ROM from the device first.', slotSure: 'The save goes into {n} on the device and replaces the one there. Continue?', slotDone: 'Done: {n} replaced on the device.', slotClearB: 'Clear slot', slotClearSure: '{n} is deleted on the device. A new game starts there afterwards, the field can be chosen. Continue?', slotClearDone: 'Done: {n} is empty.', saveNoProg: 'No program in this ROM yet. A TamaEmu save brings its emulator along, add T7Emu and T18Emu in the Emulator tab first.', saveBtnOut: 'Export ({f})', saveBtnIn: 'Import ({f})', saveEmuInDone: 'TamaEmu save taken over ({d}). Now save the ROM or write it to the device.', saveEmuOther: 'The ROM has TamaEmu for {a}, the save is for {b}. Take it anyway?', saveNoRoom: 'This ROM has no room for TamaEmu.', saveEmuBad: 'This is not a fitting save for this program.', saveNoEmu: 'This ROM has no emulator.', saveDone: '{n} saved.', saveNoClock: '{n} saved. The clock is not included, set it in the app if needed.', devSaveRead: 'Back up save', devSaveWrite: 'Save to device', devSaveHint: 'Back up takes the Paradise save with the clock and the save of TamaEmu or T7Emu. Only the Paradise save goes to the device.', devSaveSure: 'The save is written to the device ({ed}) and replaces the current one. Continue?', devSaveDone: 'Done: {w} pages written. {c} The device can be restarted.', devSaveClock: 'Clock taken over.', devSaveClockNo: 'Please set the clock on the device.', devSaveGot: 'Backed up: {n}.', fl_saveOtherEd: 'the save is from another edition ({s}), the device is {d}', fl_saveFamily: 'the save does not fit this edition', fl_saveNoSettings: 'the settings block is missing, this is not a complete Paradise save', fl_saveOutside: '{n} pages lie outside the save and are not written', fl_saveIncomplete: 'the save does not hold every page, missing ones stay as on the device', emuUndo: 'Undo choice', progMain: 'Starts with A and C', progMainL: 'First entry of the menu', progMenu: 'Starts from the menu', progGone: 'will be removed', progUndo: 'Undo', progDel: 'Remove', progNone: 'No emulator yet. Choose firmware or ROM, every further one goes to the menu.', appBadMain: '{f}: colour Tama and TG18 firmware go as a further program only in a start device. Otherwise remove the emulator above with × first.', emuInList: 'In the ROM as further programs: {n}. No need to choose them again.', doomLinkLess: ', {m} MB less with DOOM', emuPack: 'Pack the firmware', emuPackHint: 'Saves room (about 1 MB for an iD L), but the game runs slower.', packWarn: 'Note: the firmware of {n} gets packed so it fits. Packed, the game runs slower. For full speed put fewer programs into the ROM and switch off "Pack the firmware".\n\nContinue anyway?', savePackAsk: 'With this save the firmware only fits packed. Packed, the game runs slower. Switch on "Pack the firmware" and take it?', packNeed: 'This firmware only fits here packed: switch on "Pack the firmware" in the row of TamaEmu.', packFew: 'As the main program the firmware only fits partly packed. At some places the game can run slower because of that. Fully unpacked it runs in a start device as a program in the menu.', packTip: ' Tip: "Pack the firmware" for TamaEmu saves room.', emuNfc: '4U: emulate the NFC chip', emuNfcHint: 'The menu reacts to one press. Unticked it works as before.', emuClock: 'Take the clock from the Paradise at the start', emuClockHint: 'At every start the Paradise\'s time applies. The time in between is not played through.', emuAuto: 'Start when switched on', emuAutoHint: 'Hold the wheel: back to the Paradise, it stays there. Back into the emulator: A and C, or the reset button.', autoHintL: 'Starts at switching on instead of the menu. Hold B while switching on: menu.', emuHas: 'This ROM contains an emulator.', emuBig: 'This firmware is big: the field switch of the menu has no room next to it.', emuUp: 'Saving puts in the new emulator version. With "Keep saves" the save stays.',
+    emuNone: 'No emulator chosen.', petT: 'Change save', feldNeon: 'Neon Planets: the game switches its planets itself. Items, Tamapoints, Tama and programs work.', neonSave: 'Neon Planets: the Studio cannot edit its saves yet.', petOpen: 'Open Paradise save', petRom: 'Save in the ROM', petClose: 'Close', petRomDone: 'Changed in the ROM. Now save the ROM or write it to the device (without "Keep saves", otherwise the device keeps its save).', petLevel: 'Level', petChar: 'Tama', petCare: 'Fed, happy, healthy', petSave: 'Save changed save', petKeep: 'unchanged', petKid: 'Kid', petYoung: 'Teen', petAdult: 'Adult', petNow: 'In the save: level {l}, Tama {c}, hunger {h}/6, happiness {j}/20{s}.', petSick: ', sick', petOther: 'The save is for another edition than the loaded ROM.', petNoSet: 'The settings block is missing in the save.', petDone: '{n} saved. Send it with "Save to device".', petNothing: 'Nothing changed.', tabSave: 'Save', tabNames: 'Names', cardNoChars: 'no characters on this card', noRoomFrag: 'Does not fit together: there would be enough room in total, but not in one piece (the DOOM WAD needs one big piece). Remove a program or build DOOM without music.', noRoomKB: 'Not enough room: about {k} KB missing. Remove a program. (The top 64 KB stay free for the write protection.)', noRoomAdd: 'No room left for {n}: about {k} KB missing. (The top 64 KB stay free for the write protection.)', eyeMvT: 'Move the eyes', mouthMvT: 'Move the mouth', poseNr: 'Pose {i} of {n}', faceBig: 'Big', faceSmall: 'Small', poseOnly: 'This pose only', poseOnlyHint: 'The arrows move eyes or mouth only in the pose shown. For your own figures where single poses do not fit.', eyeMvHint: 'Applies on the field to Tamas that hatch or grow after writing. The small figure moves half as far.', planEyes: 'Eyes and mouth', namesHint: 'Change names: capitals, digits, space and . & \' ! ? /. Applies to every language with Latin letters on the device.', namesFields: 'Fields', namesChars: 'Tamas', namesItems: 'Items', namesFind: 'Search', namesUndo: 'Reset all', planNames: 'Names', planNamesN: '{n} changed', saveParaOut: 'Paradise save (.tamasave)', saveEmuOut: 'TamaEmu save (.sav)', saveInfo: 'Export takes the saves out of this ROM. An emulator save (TamaEmu .sav or T7Emu .bin) goes into the ROM, then save the ROM or write it to the device. A Paradise save goes straight to the device, connect it above for that.', saveOutT: 'Export', saveInT: 'Import', saveSecProg: 'Programs', saveSecPara: 'Paradise', saveParaOutB: 'Export (.tamasave)', saveParaInB: 'Write to device (.tamasave)', saveProgInfo: 'Export takes the save of the chosen program out of this ROM. Import puts it into the ROM, then save the ROM or write it to the device.', saveParaInfo: 'Export takes the Paradise save out of this ROM. Write to device goes straight to the device, connect it above for that. Slot: which save.', saveSlotL: 'Slot', slotLive: '{n} (active)', slotEmpty: '{n} (empty)', slotNone: 'There is no save in this slot.', slotField: 'The save is for {a}, the slot for {b}.', slotDevOther: 'The menu on the device does not match the loaded ROM. Load the ROM from the device first.', slotSure: 'The save goes into {n} on the device and replaces the one there. Continue?', slotDone: 'Done: {n} replaced on the device.', slotClearB: 'Clear slot', slotClearSure: '{n} is deleted on the device. A new game starts there afterwards, the field can be chosen. Continue?', slotClearDone: 'Done: {n} is empty.', saveNoProg: 'No program in this ROM yet. A TamaEmu save brings its emulator along, add T7Emu and T18Emu in the Emulator tab first.', saveBtnOut: 'Export ({f})', saveBtnIn: 'Import ({f})', saveEmuInDone: 'TamaEmu save taken over ({d}). Now save the ROM or write it to the device.', saveEmuOther: 'The ROM has TamaEmu for {a}, the save is for {b}. Take it anyway?', saveNoRoom: 'This ROM has no room for TamaEmu.', saveEmuBad: 'This is not a fitting save for this program.', saveNoEmu: 'This ROM has no emulator.', saveDone: '{n} saved.', saveNoClock: '{n} saved. The clock is not included, set it in the app if needed.', devSaveRead: 'Back up save', devSaveWrite: 'Save to device', devSaveHint: 'Back up takes the Paradise save with the clock and the save of TamaEmu or T7Emu. Only the Paradise save goes to the device.', clkRead: 'Read clock', clkSync: 'Computer time', clkSet: 'Set clock', clkNow: 'Device clock: {t}', clkNo: 'The clock cannot be read. The game needs a save with the clock set.', clkSure: 'Set the device clock to {t}?', clkDone: 'Clock set: {t}', clkSame: 'The clock is already right.', clkRange: 'This time is not possible.', clkFail: 'The new time could not be confirmed.', devSaveSure: 'The save is written to the device ({ed}) and replaces the current one. Continue?', devSaveDone: 'Done: {w} pages written. {c} The device can be restarted.', devSaveClock: 'Clock taken over.', devSaveClockNo: 'Please set the clock on the device.', devSaveGot: 'Backed up: {n}.', fl_saveOtherEd: 'the save is from another edition ({s}), the device is {d}', fl_saveFamily: 'the save does not fit this edition', fl_saveNoSettings: 'the settings block is missing, this is not a complete Paradise save', fl_saveOutside: '{n} pages lie outside the save and are not written', fl_saveIncomplete: 'the save does not hold every page, missing ones stay as on the device', emuUndo: 'Undo choice', progMain: 'Starts with A and C', progMainL: 'First entry of the menu', progMenu: 'Starts from the menu', progGone: 'will be removed', progUndo: 'Undo', progDel: 'Remove', progNone: 'No emulator yet. Choose firmware or ROM, every further one goes to the menu.', appBadMain: '{f}: colour Tama and TG18 firmware go as a further program only in a start device. Otherwise remove the emulator above with × first.', emuInList: 'In the ROM as further programs: {n}. No need to choose them again.', doomLinkLess: ', {m} MB less with DOOM', emuPack: 'Pack the firmware', emuPackHint: 'Saves room (about 1 MB for an iD L), but the game runs slower.', packWarn: 'Note: the firmware of {n} gets packed so it fits. Packed, the game runs slower. For full speed put fewer programs into the ROM and switch off "Pack the firmware".\n\nContinue anyway?', savePackAsk: 'With this save the firmware only fits packed. Packed, the game runs slower. Switch on "Pack the firmware" and take it?', packNeed: 'This firmware only fits here packed: switch on "Pack the firmware" in the row of TamaEmu.', packSpare: 'TamaEmu has almost no room left for what the game saves. Switch on "Pack the firmware" in the row of TamaEmu and save again.', packFew: 'As the main program the firmware only fits partly packed. At some places the game can run slower because of that. Fully unpacked it runs in a start device as a program in the menu.', packTip: ' Tip: "Pack the firmware" for TamaEmu saves room.', emuNfc: '4U: emulate the NFC chip', emuNfcHint: 'The menu reacts to one press. Unticked it works as before.', emuClock: 'Take the clock from the Paradise at the start', emuClockHint: 'At every start the Paradise\'s time applies. The time in between is not played through.', emuAuto: 'Start when switched on', emuAutoHint: 'Hold the wheel: back to the Paradise, it stays there. Back into the emulator: A and C, or the reset button.', autoHintL: 'Starts at switching on instead of the menu. Hold B while switching on: menu.', emuHas: 'This ROM contains an emulator.', emuBig: 'This firmware is big: the field switch of the menu has no room next to it.', emuUp: 'Saving puts in the new emulator version. With "Keep saves" the save stays.',
     emuOk: 'Firmware recognised ({size}). It is built in on save.', emuBad: 'Firmware not recognised: {e}', t18Ok: 'TG18 firmware recognised (T18Emu, Meets/On). It is built in on save.', t18Has: 'This ROM contains T18Emu.', t18Use: 'Start: hold A and C together on the home screen. Back: hold the wheel (saves). If T18Emu hangs: start with A and C, release them, press the wheel within the first 3 seconds and confirm with A. The firmware then starts over from its own save. Experimental: the Tama still runs slower than the real one.',
     emuGone: 'The emulator is removed on save.', emuMissing: 'This build does not contain the emulator program.',
     emuFail: 'Emulator not built in: {e}', savedEmu: 'Saved: {name}',
@@ -349,7 +379,10 @@ function em(x) {
 }
 function applyLang() {
   document.documentElement.lang = lang;
-  document.querySelectorAll('[data-t]').forEach(el => { el.textContent = t(el.dataset.t); });
+  // 1.7.7 DROP_NEON: the drop area names Neon Planets too
+  const swapT = { dropText: DROP_NEON && 'dropTextN', tamaOn: LOOK_UI && 'tamaOnL', visTitle: VIS_PICK && 'visTitleG', visHint: VIS_PICK && 'visHintG' };
+  document.querySelectorAll('[data-t]').forEach(el => { el.textContent = t(swapT[el.dataset.t] || el.dataset.t); });
+  if (VIS_PICK && typeof visFill === 'function') visFill();
   document.querySelectorAll('[data-lang]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.lang === lang)));
   if (state.ctx) {
     renderInfo(); renderDim(); renderFieldPick(); renderNames(); renderEmu(); renderDoom(); renderFeld(); renderSave();
@@ -400,20 +433,108 @@ function download(data, name, type) {
   const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
-async function inflateRaw(bytes) {
+async function inflateRaw(bytes, max) {
   const ds = new DecompressionStream('deflate-raw');
-  const out = await new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer();
-  return new Uint8Array(out);
+  if (max === undefined) { const out = await new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer(); return new Uint8Array(out); }
+  // 1.7.7 IMPORT_BOUNDS: stop as soon as more comes out than the ZIP says (the size is checked after)
+  const rd = new Blob([bytes]).stream().pipeThrough(ds).getReader(), parts = []; let n = 0;
+  for (;;) {
+    const { done, value } = await rd.read(); if (done) break;
+    n += value.length; if (n > max) { try { await rd.cancel(); } catch (e) { /* gone */ } throw new Error('ZIP entry bigger than stated'); }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n); let o = 0; for (const x of parts) { out.set(x, o); o += x.length; }
+  return out;
 }
 const pad4 = (n) => String(n).padStart(4, '0');
 const baseName = () => state.name.replace(/\.[^.]+$/, '').replace(/(_paramix|_emu|_t7|_t18|_doom_E\d|_felder|_fields|_4fields|_6fields|_items|_start|_clean)+$/, '');
 
 // ------------------------------------------------------------- loading
+/* MYLAB_ROM: original My Lab ROM (or the one a port was made of), its programs */
+function mlPrepare(buf) {
+  const st = ML.check(buf);
+  if (st === 'no') { toast(t('mlNot'), true); return null; }
+  if (st === 'version') { toast(t('mlVersion'), true); return null; }
+  if (st === 'ok') return { orig: buf, apps: [] };
+  const orig = ML.unport(buf);
+  if (!orig) { toast(t('mlOldPort'), true); return null; }
+  return { orig, apps: ML.apps(buf).map((a) => ({ src: 0x10000000 + a.off - 0x11000, name: a.name })), port: buf };
+}
+function mlState(mlr) {
+  const buf = mlr.port || mlr.orig;
+  state.launch = true; state.launchInit = true; state.clean = false; state.cleanInit = false;
+  state.feld = state.bag = state.tama = state.gplay = false; state.feldInit = state.bagInit = state.tamaInit = state.gplayInit = false;
+  state.saves = true; state.savesInit = true; state.feldStale = false; state.emuAuto = false; state.mainPick = null; state.exitKey = 0; state.exitKeyInit = 0;
+  state.extras = E.appsRead(buf, mlr.apps).map((x) => sessKeep(x, x.kind === 'tama' ? { kind: 'tama', guest: x.guest, dev: x.dev, clock: x.clock, nfc: x.nfc, opt: x.opt, pack: x.pack } : x.kind === 'v1' ? { kind: 'v1', rom: x.rom, clock: x.clock } : x.kind === 'gb' ? { kind: 'gb', rom: x.rom, keys: x.keys, inv: x.inv, save: x.save } : x.kind === 'sms' ? { kind: 'sms', rom: x.rom, title: x.title, gg: x.gg, keys: x.keys, inv: x.inv, save: x.save } : x.kind === 'ab' ? { kind: 'ab', rom: x.rom, title: x.title, keys: x.keys, inv: x.inv, save: x.save } : x.kind === 'pm' ? { kind: 'pm', rom: x.rom, title: x.title, keys: x.keys, inv: x.inv, save: x.save, bios: x.bios } : { rom: x.rom, figs: x.figs || [], clock: x.clock }));
+  state.mlOld = E.appsRead(buf, mlr.apps);
+  state.extrasDirty = false; state.extrasUp = false; state.wolfInit = false; state.oldT7 = []; state.t18Broken = false;
+  state.sig0 = { emu: groupSig('emu'), gb: groupSig('gb'), sms: groupSig('sms'), pm: groupSig('pm'), ab: groupSig('ab') };
+}
+/** MYLAB_ROM: the Paradise image: pictures and names into the My Lab ROM, port, programs behind. */
+async function composeMyLab() {
+  const mlr = state.mylabRom, xs = state.extras || [];
+  if (xs.some((x) => x.kind === 't18' || x.kind === 'doom' || x.kind === 'wolf')) { toast(t('mlProgBadK'), true); return null; }
+  let rom = state.mlOld && state.mlOld.length ? E.appsClear(state.ctx.rom, state.mlOld) : state.ctx.rom, res = null;
+  if (state.changed.size) {
+    try { res = C.buildRom(Object.assign({}, state.ctx, { rom }), state.changed, currentDataPack()); rom = res.rom; }
+    catch (e) { toast(t('tooBig', { e: em(e) }), true); return null; }
+  }
+  if (state.texts && state.texts.size) { try { rom = C.textApply(rom, state.texts); } catch (e) { toast(t('tooBig', { e: em(e) }), true); return null; } }
+  try { rom = ML.build(rom); } catch (e) { toast(e.code === 'adapter' ? t('fl_adapter') : t('mlVersion'), true); return null; }
+  let apps = [];
+  if (xs.length) {
+    if (!E.t7Embedded()) { toast(t('emuMissing'), true); return null; }
+    const progs = { t7: E.t7Embedded(), tama: E.embedded() && E.embedded().app, v1: E.v1Embedded() };
+    const ovf = C.MYLAB_OVF ? [[C.MYLAB_OVF, C.MYLAB_LIMIT]] : [];   // pictures behind the version page (if any) are not empty
+    try { const r = E.appsPlace(rom, xs, progs, { lang, clock: false, nfc: true, launch: true, clean: true, noClock: true, keep: ML.reserved(), dlApp: null }); rom = r.rom; apps = r.list; lastFree = r.freeKB; void ovf; }
+    catch (e) { lastRoom = e && e.room ? e.missing : 0; toast(e && e.room ? t(e.frag ? 'noRoomFrag' : 'noRoomKB', { k: e.missing }) : t('appFail', { e: em(e) }), true); return null; }
+  }
+  try { rom = ML.appTable(rom, apps.map((a) => ({ off: a.off, name: a.name }))); } catch (e) { toast(t('appFail', { e: em(e) }), true); return null; }
+  const same = mlr.port && rom.length === mlr.port.length && rom.every((v, i) => v === mlr.port[i]);
+  return { rom, name: baseName() + '_paradise.bin', res, fresh: [], same, mylab: true };
+}
+/** MYLAB_ROM: write a port (the device keeps its My Lab progress, our settings and, with the same programs, their saves). */
+function mlWrite(img) {
+  if (!dv.d) return;
+  return (async () => {
+    let port = false;
+    try { port = dv.mylab && String.fromCharCode(...(await dv.d.read(ML.PDX_OFF, 0x1000)).subarray(12, 16)) === 'PXML'; } catch (e) { port = false; }
+    if (!port && !confirm(t('mlSure'))) return;
+    const keep = port && $('devKeep').checked;
+    devTask(async () => {
+      const plan = keep ? async (dev, image, changed) => {
+        const out = new Uint8Array(image), prot = [];
+        for (let a = ML.SAVE_FROM; a < ML.SAVE_TO; a += 0x1000) if (changed.has(a)) { out.set(await dev.read(a, 0x1000), a); prot.push(a); }
+        if (ML.MYLAB_APPS && ML.apps(out).length) {
+          const t0 = await dev.read(ML.APP_TAB, 0x1000), t1 = out.subarray(ML.APP_TAB, ML.APP_TAB + 0x1000);
+          if (t0.every((v, i) => v === t1[i])) for (const a of [...changed].sort((x, y) => x - y)) {
+            if (a >= ML.SAVE_FROM && a < ML.SAVE_TO) continue;
+            let ff = true; for (let i = a; i < a + 0x1000 && ff; i++) ff = out[i] === 0xFF;
+            if (ff) { out.set(await dev.read(a, 0x1000), a); prot.push(a); }
+          }
+        }
+        return { image: out, notes: [], kept: prot.length, protectedSectors: prot };
+      } : null;
+      const r = await dv.d.write(img, { onlyChanged: $('devOnly').checked, keep: plan, rescueApp: FL.embedded(), onImage: (x) => stashPut(x) }, devProg, () => dv.cancel);
+      await stashDel();
+      dv.mylab = true;
+      let m = t('mlDone', { w: r.written, k: r.kept ? t('devKept', { k: r.kept }) : '' });
+      if (r.notes.length) m += '\n' + r.notes.map(flMsg).join('\n');
+      devRender(m);
+    });
+  })();
+}
 async function loadRom(file) {
-  const buf = new Uint8Array(await file.arrayBuffer());
+  let buf = new Uint8Array(await file.arrayBuffer());
+  let mlr = null;
+  if (ML && ML.MYLAB_PORT && ML.isMyLab(buf)) {
+    if (!MYLAB_ROM) { mlOpenBuf(buf, file.name); return; }
+    mlr = mlPrepare(buf); if (!mlr) return;
+    buf = mlr.orig;
+  }
   let ctx;
   // CLEAN_ROM: a ROM without the Paradise (start device of this Studio): only the programs, no pictures or texts
-  const clean = CLEAN_ROM && F.isClean(buf);
+  const clean = CLEAN_ROM && !mlr && F.isClean(buf);
   if (clean) { const ed = F.edition(buf); ctx = { rom: buf, entries: [], files: [], groups: [], edition: ed ? (FL.EDITIONS[ed.id] || ed.id) : '?', limit: 0, clean: true }; }
   else try { ctx = C.openRom(buf); } catch (e) { toast(t('notRom', { e: em(e) }), true); return; }
   state.clean = clean; state.cleanInit = clean;
@@ -423,7 +544,7 @@ async function loadRom(file) {
   $('start').hidden = true; $('work').classList.add('on'); $('btnSave').disabled = false;
   $('romname').textContent = file.name;
   state.pmBios = undefined; state.pmKeys = null; state.abKeys = null;
-  state.emu = null; state.t7save = null; state.t7saveX = null; state.saveIn = null; state.emuRemove = false; state.doom = null; state.doomKeys = null; state.six = null; state.sixName = ''; state.sixWant = false; state.sixOff = false; state.petDirty = false; state.texts = new Map(); state.eyeShift = new Map(); state.mouthShift = new Map(); state.poseAdj = new Map(); state.poseCache = null; face.g = -1; state.dlcT = 'main'; state.figT = 'main'; state.dlcOpen = false; state.mainGuest = null; state.emuPack = (() => { const c = romEmuCfg(buf); return !!(c && c.version >= 5 && c.lzOff) && (!E.PACK_ASK || E.lzCount(buf, c.lzOff) > E.PACK_FEW); })();   // PACK_ASK: the 2 or 3 blocks every main TamaEmu packs do not mean "Pack the firmware" state.t18Main = null; state.t18Dirty = false; state.t18Pics = E.t18PicsRead(buf); state.t18PicsDirty = false; state.itemT = 'main'; state.progOpen = new Set(); state.mainPick = null; state.mainDirty = false; state.roomFree = null; state.paraMainTaken = false;
+  state.emu = null; state.t7save = null; state.t7saveX = null; state.saveIn = null; state.emuRemove = false; state.doom = null; state.doomKeys = null; state.six = null; state.sixName = ''; state.sixWant = false; state.sixOff = false; state.petDirty = false; state.texts = new Map(); state.eyeShift = new Map(); state.mouthShift = new Map(); state.poseAdj = new Map(); state.poseCache = null; face.g = -1; state.dlcT = 'main'; state.figT = 'main'; state.dlcOpen = false; state.mainGuest = null; state.emuPack = (() => { const c = romEmuCfg(buf); return !!(c && c.version >= 5 && c.lzOff) && (!E.PACK_ASK || E.lzCount(buf, c.lzOff) > E.PACK_FEW); })();   // PACK_ASK: the 2 or 3 blocks every main TamaEmu packs do not mean "Pack the firmware" state.t18Main = null; state.t18Dirty = false; state.t18Pics = E.t18PicsRead(buf); state.t18PicsDirty = false; state.itemT = 'main'; state.progOpen = new Set(); state.mainPick = null; state.mainDirty = false; state.roomFree = null; state.paraMainTaken = false; state.emuSpareFix = false; if (E.MAIN_FAR) E.setFarRom(buf);
   { const si = S6.sixInfo(buf); state.sixPlanet = si && si.version >= 5 ? si.planet : true; state.sixMenu = si && si.version >= 6 ? si.fieldMenu : true; }
   { const l = stubList(buf); const g = E.autoGet(buf, l); state.emuAuto = g === null ? E.autoGetOld(buf, l) : g; }
   { const c = E.emuClockGet(buf); state.emuClock = c === null ? true : c; }
@@ -462,15 +583,20 @@ async function loadRom(file) {
         state.feldStale = re.length !== buf.length || re.some((v, i) => v !== buf[i]);
       } catch (e) { state.feldStale = false; }
     } }
+  state.mylabRom = mlr;
+  if (mlr) mlState(mlr);
   // fields and character names (from the ROM's character table and text table)
   state.fields = []; state.charNames = new Map();
   try {
     state.fields = C.fieldSets(ctx);
     const tt = F.textTabelle(buf), chars = C.charGroups ? C.charGroups(ctx) : [];   // 1.7.6 GFX_MAP: Neon Planets too
-    if (tt >= 0) chars.forEach((c) => { const n = F.zeichenkette(buf, tt, c.name); if (n && !state.charNames.has(c.group)) state.charNames.set(c.group, n); });
+    if (mlr) chars.forEach((c) => { const n = C.textGet(buf, c.name); if (n && !state.charNames.has(c.group)) state.charNames.set(c.group, n); });   // MYLAB_ROM: its own text table
+    else if (tt >= 0) chars.forEach((c) => { const n = F.zeichenkette(buf, tt, c.name); if (n && !state.charNames.has(c.group)) state.charNames.set(c.group, n); });
   } catch (e) { state.fields = []; }
   cleanTabs();
   renderInfo(); if (!clean) { renderGrids(); renderNames(); renderDim(); } renderEmu(); renderDoom(); renderFeld(); renderSave(); if (!dv.run) devRender();
+  if (VIS_PICK && !mlr) visFill();   // 1.7.7: visitors and gifts of this ROM
+  if (mlr) { toast(t('mlLoaded', { v: ML.version(buf), s: ctx.entries.length, f: ctx.groups.length })); return; }
   toast(clean ? t('cleanLoaded', { ed: ctx.edition, n: state.extras.length }) : t('loaded', { ed: ctx.edition, s: ctx.entries.length, f: ctx.groups.length }));
 }
 // ------------------------------------------------------------------ names (1.6.8)
@@ -532,12 +658,14 @@ function estimateEnd() {
   let pack = 4 * ctx.entries.length;
   for (let i = 0; i < ctx.entries.length; i++) { pack += (4 - pack % 4) % 4; pack += entry(i).length; }
   const al = (n) => n + ((4 - n % 4) % 4);
+  if (ctx.mylab) return ctx.base + 16 + 16 * ctx.files.length + al(ctx.files[0].length) + al(pack) + ctx.files.slice(2).reduce((n, f) => n + al(f.length), 0);   // MYLAB_ROM
   return C.ASSET_BASE + 16 + 48 + al(ctx.files[0].length) + al(pack) + al(ctx.files[2].length);
 }
 function renderInfo() {
   const ctx = state.ctx; if (!ctx) return;
   if (ctx.clean) { $('info').innerHTML = ''; const s = document.createElement('span'); s.innerHTML = t('edition') + ': <b></b>'; s.lastChild.textContent = ctx.edition + ' · ' + t('cleanOn'); $('info').appendChild(s); renderPlan(); return; }
-  const end = estimateEnd(), total = ctx.limit - C.ASSET_BASE, used = end - C.ASSET_BASE, free = ctx.limit - end;
+  const B = ctx.base || C.ASSET_BASE, room = ctx.mylab ? C.MYLAB_LIMIT - C.MYLAB_OVF : 0;   // MYLAB_ROM: and the room behind the version page
+  const end = estimateEnd(), total = ctx.limit - B + room, used = end - B, free = ctx.limit - end + room;
   const pct = Math.min(100, used / total * 100);
   $('info').innerHTML = '';
   const add = (label, html) => { const s = document.createElement('span'); s.innerHTML = label + ': <b>' + html + '</b>'; $('info').appendChild(s); };
@@ -586,10 +714,10 @@ function refreshTile(kind, idx) {
 /* CLEAN_ROM: without the Paradise its tabs (pictures, names, size, DOOM) have nothing to show */
 const CLEAN_TABS = ['figs', 'all', 'names', 'dim'];
 function cleanTabs() {
-  const off = !!state.clean;
-  document.querySelectorAll('.tab').forEach((b) => { b.hidden = off && CLEAN_TABS.includes(b.dataset.tab); });
+  const off = !!state.clean, ml = !!state.mylabRom;
+  document.querySelectorAll('.tab').forEach((b) => { b.hidden = (off && CLEAN_TABS.includes(b.dataset.tab)) || (ml && ML_TABS_OFF.includes(b.dataset.tab)); });
   const sel = document.querySelector('.tab[aria-selected="true"]');
-  if (off && sel && sel.hidden) document.querySelector('.tab[data-tab="emu"]').click();
+  if ((off || ml) && sel && sel.hidden) document.querySelector('.tab[data-tab="' + (ml ? 'figs' : 'emu') + '"]').click();
 }
 document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.setAttribute('aria-selected', String(x === b)));
@@ -1033,8 +1161,39 @@ function roomSoon() {
     if (roomSig() === sig) renderPlan();
   }, 400);
 }
+/* MYLAB_ROM: pictures, names and programs; the flash: My Lab with its pictures, its saves, programs, free */
+function renderPlanMyLab(el) {
+  const ctx = state.ctx, chips = [[t('planFig'), state.changed.size ? t('stChanged', { n: state.changed.size }) : t('stSame'), state.changed.size ? 'new' : 'keep'], planEmus(false, 0), planGroup('gb', t('planGb')), planGroup('sms', t('planSms')), planGroup('pm', t('planPm')), planGroup('ab', t('planAb'))];
+  if (state.texts && state.texts.size) chips.push([t('planNames'), t('planNamesN', { n: state.texts.size }), 'new']);
+  const total = 0x1000000, gs = { gb: 0, sms: 0, pm: 0, ab: 0 }; let emu = 0;
+  for (const x of state.extras || []) if (OWN_CHIP.has(x.kind) && x.kind in gs) gs[x.kind] += E.extraSize(x); else emu += E.extraSize(x);
+  const over = Math.max(0, estimateEnd() - ctx.limit);
+  const segs = [['fw', t('segMl'), ctx.limit + 0x1000 + over], ['save', t('segSave'), ML.SAVE_TO - ML.SAVE_FROM], ['resv', t('segResv'), 0x30000]];
+  if (emu) segs.push(['emu', t('segEmu'), emu]);
+  for (const k of ['gb', 'sms', 'pm', 'ab']) if (gs[k]) segs.push([k, t('seg' + k[0].toUpperCase() + k.slice(1)), gs[k]]);
+  segs.push(['free', t('segFree'), Math.max(0, total - segs.reduce((a, x) => a + x[2], 0))]);
+  el.innerHTML = '';
+  const h = document.createElement('div'); h.className = 'plan-h'; h.textContent = t('planTitle'); el.appendChild(h);
+  const row = document.createElement('div'); row.className = 'chips';
+  chips.forEach(([l, v, c]) => {
+    const d = document.createElement('span'); d.className = 'chip ' + c; d.innerHTML = '<b></b> <span></span>'; d.firstChild.textContent = l;
+    if (Array.isArray(v)) for (const [txt, bold] of v) { const e = document.createElement(bold ? 'strong' : 'span'); e.textContent = txt; d.lastChild.appendChild(e); }
+    else d.lastChild.textContent = v;
+    row.appendChild(d);
+  });
+  el.appendChild(row);
+  const bar = document.createElement('div'), leg = document.createElement('div'); bar.className = 'flash'; leg.className = 'legend';
+  segs.forEach(([k, l, n]) => {
+    if (n <= 0) return;
+    const i = document.createElement('i'); i.className = 'seg ' + k; i.style.width = (n / total * 100).toFixed(2) + '%'; i.title = l + ': ' + MB(n); bar.appendChild(i);
+    const g = document.createElement('span'); g.innerHTML = '<i class="dot ' + k + '"></i>'; g.appendChild(document.createTextNode(l + ' ' + MB(n))); leg.appendChild(g);
+  });
+  el.appendChild(bar); el.appendChild(leg);
+  const r = document.createElement('div'); r.className = 'rule'; r.textContent = t('ruleMyLab'); el.appendChild(r);
+}
 function renderPlan() {
   const el = $('plan'); if (!el || !state.ctx) return;
+  if (MYLAB_ROM && state.mylabRom) { renderPlanMyLab(el); return; }
   const rom = state.ctx.rom, kind = appInstalled();
   const emuOn = !!state.emu || (kind === 2 && !state.emuRemove && !state.doom), doomOn = !!state.doom || (doomFree() && doomXs().length > 0) || (kind === 1 && !state.emuRemove && (!state.emu || !!state.launch));
   const fe = F.embedded(), menuOld = fe && F.feldFind(rom, fe.stub);
@@ -1049,7 +1208,7 @@ function renderPlan() {
     planWolf(),
     [t('planDoom'), st(doomOn, !!state.doom, kind === 1, state.doom ? (DOOM_EPS && doomFree() && state.doom.sel ? doomChip(state.doom) : 'E' + $('doomEp').value) + ($('doomMusic').checked ? ' + ' + t('doomMusic') : '') : ''), state.doom ? 'new' : doomOn ? 'keep' : kind === 1 ? 'del' : 'off'],
   ];
-  const menuOn = menuWanted(), parts = [state.launch ? t('planLaunch') : '', state.feld ? t('feldOn') : '', state.bag ? t('bagOn') : '', state.tama ? t('tamaOn') : '', state.gplay ? t('gplayOn') : ''].filter(Boolean).join(', ');
+  const menuOn = menuWanted(), parts = [state.launch ? t('planLaunch') : '', state.feld ? t('feldOn') : '', state.bag ? t('bagOn') : '', state.tama ? t(LOOK_UI ? 'tamaOnL' : 'tamaOn') : '', state.gplay ? t('gplayOn') : ''].filter(Boolean).join(', ');
   const menuSame = state.feld === state.feldInit && state.bag === state.bagInit && state.tama === state.tamaInit && !!state.gplay === !!state.gplayInit && state.saves === state.savesInit && state.launch === state.launchInit;
   if (state.clean) chips[0] = [t('planFig'), t('cleanOn'), state.cleanInit ? 'keep' : 'new'];
   chips.push([t('planMenu'), menuOn ? parts + (state.feldStale && menuSame ? ' (' + t('stUpd') + ')' : '') : (menuOld ? t('stDel') : t('stNone')), menuOn ? ((menuSame && !state.feldStale) ? 'keep' : 'new') : menuOld ? 'del' : 'off']);
@@ -1174,6 +1333,7 @@ function renderEmu() {
   if (!room) s = t('noRoomApp');
   else if (!a0Free()) s += '\n' + t(state.launch ? 'a0Menu' : 'a0MenuN');
   else if (!state.launch && !state.emu && (state.doom || (doomInstalled() && !state.emuRemove))) s += '\n' + t('emuVsDoom');
+  if (state.mylabRom) s = state.extras && state.extras.length ? t('emuInList', { n: state.extras.map((x) => E.extraName(x)).join(', ') }) + '\n' + t('mlEmuHint') : t('mlEmuHint');   // MYLAB_ROM
   $('emuStat').textContent = s;
   renderT7Figs(t7 && room && !t7Fr);
   renderApps();
@@ -1503,7 +1663,7 @@ function optInto(box, o, set) {
 /* 1.7.3 test7: the program's "remember where you left off" taken over from the ROM */
 function sessKeep(x, y) { if (x.sess === false) y.sess = false; return y; }
 const SESS_KINDS = new Set(['tama', 't18', 't7', 'v1', 'gb', 'sms', 'pm', 'ab']);
-function clockOff() { return !!state.clean && state.cleanClock === false; }
+function clockOff() { return (!!state.clean && state.cleanClock === false) || !!state.mylabRom; }   // MYLAB_ROM: no clock to take, the programs keep their own
 function checkInto(box, label, hint, on, fn, off) {
   const r = document.createElement('div'); r.className = 'tools';
   const l = document.createElement('label'); l.className = 'check';
@@ -1569,7 +1729,8 @@ function renderApps() {
     if (go) b.push([t('t7FigPick') + (x.figs && x.figs.length ? ' (' + x.figs.length + ')' : ''), () => { state.figT = i; $('fileT7Fig').click(); }]);
     if (big) b.push([t('dlcPick'), () => { state.dlcT = i; $('fileDlc').click(); }]);
     const xMain = lp && state.mainPick === x;
-    if (lp) b.push(star(xMain, x));
+    if (state.mylabRom) { /* MYLAB_ROM: no main program, all start from the My Lab menu */ }
+    else if (lp) b.push(star(xMain, x));
     else { const ok = !dm && canMain(x); b.push(['☆', ok ? () => busy(() => mainChecked(i)) : null, t(ok ? 'progMakeMain' : x.kind === 'gb' ? 'gbNoMain' : x.kind === 'sms' ? 'smsNoMain' : x.kind === 'pm' ? 'pmNoMain' : x.kind === 'ab' ? 'abNoMain' : x.kind === 'wolf' ? 'wolfNoMain' : dm ? 'progNoMainDoom' : 'progNoMain'), 'pstar', !ok]); }
     b.push(['×', () => { if (state.mainPick === x) { state.mainPick = null; state.mainDirty = true; } if (x.fromPara) state.emuRemove = true; if (x.wadSrc) state.doom = null; state.extras.splice(i, 1); state.extrasDirty = true; state.t7saveX = null; state.dlcT = 'main'; state.figT = 'main'; state.progOpen = new Set(); renderEmu(); }, t('progDel')]);
     const det = (x.kind === 'wolf' || x.kind === 'doom') && !xMain ? null : (d) => {   // 1.7.3 test7: every emulator has "remember where you left off"   // test37: the Game Boy has no clock
@@ -1843,7 +2004,7 @@ async function roomFit() {
 async function roomFit1() {
   const m0 = await roomTry(); if (!m0.k && !m0.err) return { k: 0 };
   if (!ROOM_AUTO || !state.launch) return { k: m0.k };   // outside a start device only the room counts (the menu may still be off)
-  if (doomMain() || state.clean) return m0;
+  if (doomMain() || state.clean || state.mylabRom) return m0;
   const snap = { emu: state.emu, extras: state.extras.slice(), emuRemove: state.emuRemove, mainPick: state.mainPick, emuOpt: state.emuOpt, mainGuest: state.mainGuest, progOpen: state.progOpen };
   const back = () => { Object.assign(state, snap); state.extras = snap.extras.slice(); state.extrasDirty = true; };
   let best = m0.k || Infinity, err = m0.err;
@@ -1875,6 +2036,7 @@ async function addExtra(g, fname, preset) {
   state.extras = state.extras || [];
   if (state.extras.length >= E.APPX_MAX) { toast(t('appMax'), true); return; }
   { let m = curMainX(); if (!m && emuInstalled() && !state.emuRemove) { const r0 = state.ctx.rom, ty = F.emuType(r0); if (ty === 't7') { const c7 = E.t7FromRom(r0); if (c7) m = { rom: c7.rom }; } else if (ty === 't18') { const fw = E.t18FromRom(r0); if (fw) m = { kind: 't18', fw }; } else if (ty === 'v1') { const r = E.v1FromRom(r0); if (r) m = { kind: 'v1', rom: r }; } else if (x.kind === 'tama') { await mainGuestLoad(); if (state.mainGuest) m = { kind: 'tama', guest: state.mainGuest.g, dev: state.mainGuest.dev }; } } if ((m && sameFw(x, m)) || state.extras.some((y) => sameFw(x, y))) { toast(t('appTwice', { n: E.extraName(x) }), true); return; } }   // 1.6.8: each program once
+  if (state.mylabRom && (x.kind === 't18' || x.kind === 'doom' || x.kind === 'wolf')) { toast(t('mlProgBad', { f: fname }), true); return; }   // MYLAB_ROM
   if (x.kind === 't18' && (state.extras.some((y) => y.kind === 't18') || (state.emu && state.emu.t18) || (!state.emu && F.emuType(state.ctx.rom) === 't18' && !state.emuRemove))) { toast(t('appT18One'), true); return; }
   x.fresh = true; state.extras.push(x); state.extrasDirty = true; state.t7saveX = null;
   // test25: no room at 0x0A0000 and no start device: a colour Tama or TG18 cannot go anywhere
@@ -2449,6 +2611,8 @@ $('btnNumbers').onclick = () => busy(async () => {
 // installed six fields with the options chosen now?
 const sixSame = (si) => !!si && si.planet === (state.sixPlanet !== false) && si.fieldMenu === (state.sixMenu !== false);
 // 1.7.2: DNA per field comes to every ROM with six fields (no Land ROM needed)
+/* 1.7.7 SIX_PL (ZW Cai): an older six-field ROM gets the new parts (adults, toys, Clean Poop, lab games, shop) on saving */
+const sixPlUp = (rom) => !!S6.sixFieldsUpdateNeeded && !state.sixOff && (S6.sixFieldsUpdateNeeded(rom) || S6.sixLabGamesUpdateNeeded(rom) || S6.sixShopUpdateNeeded(rom) || (!!S6.SIX_PL2 && S6.sixSceneUpdateNeeded(rom)) || (!!S6.SIX_PL3 && S6.sixMatchingActorNeeded(rom)));
 const sixDnaUp = (si) => !!S6.DNA && !!si && !si.dna && si.version >= 7 && !state.sixOff && S6.sixDnaCan(state.ctx.rom);
 function renderFeld() {
   if (!state.ctx) return;
@@ -2463,7 +2627,7 @@ function renderFeld() {
   { const g = $('gplayOn'), off = la || !!state.clean || !!state.ctx.clean; $('gplayRow').hidden = !F.GPLAY; g.checked = !!state.gplay && !off; g.disabled = !fe || !ed || off; }
   let s;
   // six fields (Tropical/Glacier): row visible there only
-  const si = S6.sixInfo(rom), sixIn = !!si, sixOld = !!si && (si.version < S6.VERSION || (!!S6.sixStale && S6.sixStale(si))), sixCan = !!S6.kindOf(rom), jade = S6.kindOf(rom) === 'jade';
+  const si = S6.sixInfo(rom), sixIn = !!si, sixOld = !!si && (si.version < S6.VERSION || (!!S6.sixStale && S6.sixStale(si)) || (!!S6.sixHuntBgNeeded && S6.sixHuntBgNeeded(rom)) || (!!S6.SIX_PL2 && S6.sixMatchingResultNeeded(rom))), sixCan = !!S6.kindOf(rom), jade = S6.kindOf(rom) === 'jade';
   $('sixRow').hidden = !sixCan || la;
   for (const [id, k] of [['sixOnTxt', jade ? 'sixOnJ' : 'sixOn'], ['sixHintTxt', jade ? 'sixHintJ' : 'sixHint']]) { $(id).dataset.t = k; $(id).textContent = t(k); }
   $('sixOn').checked = (sixIn && !state.sixOff) || !!state.six || !!state.sixWant; $('sixOn').disabled = !fe || !S6.embedded();
@@ -2632,9 +2796,20 @@ async function composeClean() {
   return { rom, name: baseName() + (state.doom ? '_doom_E' + $('doomEp').value : '') + '_clean.bin', res: null, fresh };
 }
 async function composeRom() {
+  if (MYLAB_ROM && state.mylabRom) return composeMyLab();
+  // 1.7.7 SPARE_FIX: an older main TamaEmu with too few spare pages is placed anew (its save and spare pages kept)
+  if (E.SPARE_FIX && state.ctx && !state.emu && !state.emuRemove && !state.mainPick && E.mainSpareFew(state.ctx.rom) && await mainGuestLoad()) {
+    const mg = state.mainGuest; state.emuSpareFix = true;
+    const avoid = E.SPARE_FEW ? (E.mainSpareOf(state.ctx.rom) || {}).blocks : undefined;   // SPARE_FEW: the blocks the game writes stay unpacked
+    let pk; try { pk = E.packMain(mg.g, mg.dev, null, !!state.emuPack, avoid); } catch (e) { if (e && e.needPack) { toast(t('packSpare'), true); return null; } throw e; }
+    const was = (E.mainSpareOf(state.ctx.rom) || {}).n || 0;
+    // 1.7.7 test31 PG_BIG: placed anew only when that gives more spare pages (else the ROM stays as it is)
+    if (!(E.PG_BIG && was >= 40 && E.mainSpareN(pk) <= was)) { state.emu = { guest: mg.g, dev: mg.dev, size: pk.blob.length, big: pk.big, kept: true, avoid }; state.mainGuest = null; }
+    else state.emuSpareFix = false;
+  }
   if (CLEAN_ROM && state.clean) return composeClean();
   const keysDirty = !state.doom && doomInstalled() && state.doomKeys && D.doomKeysGet(state.ctx.rom) && JSON.stringify(state.doomKeys) !== JSON.stringify(D.doomKeysGet(state.ctx.rom));
-  const si0 = S6.sixInfo(state.ctx.rom), sixUp = (!!si0 && (si0.version < S6.VERSION || !sixSame(si0)) && !S6.sixNeedsSource(state.ctx.rom)) || sixDnaUp(si0);
+  const si0 = S6.sixInfo(state.ctx.rom), sixUp = (!!si0 && (si0.version < S6.VERSION || !sixSame(si0)) && !S6.sixNeedsSource(state.ctx.rom)) || sixDnaUp(si0) || sixPlUp(state.ctx.rom);
   const emuUp = emuUpPending();
   if (!state.changed.size && !state.t7save && !state.emu && !state.emuRemove && !state.doom && !keysDirty && !emuUp && !emuAutoDirty() && !state.six && !sixUp && !(state.sixWant && !S6.sixInfo(state.ctx.rom)) && state.feld === state.feldInit && state.bag === state.bagInit && state.tama === state.tamaInit && !!state.gplay === !!state.gplayInit && state.saves === state.savesInit && state.launch === state.launchInit && (state.exitKey || 0) === (state.exitKeyInit || 0) && !state.feldStale && !state.extrasDirty && !state.mainDirty && !state.extrasUp && !state.t7saveX && !state.saveIn && !state.sixOff && !state.petDirty && !state.t18Dirty && !state.t18PicsDirty && !(state.texts && state.texts.size) && !(state.eyeShift && state.eyeShift.size) && !(state.mouthShift && state.mouthShift.size) && !(state.poseAdj && state.poseAdj.size)) return { rom: state.ctx.rom, name: state.name, res: null, same: true };
   const fe = F.embedded(); let feldSaved = fe ? F.feldSlots(state.ctx.rom, fe.stub) : [];
@@ -2681,9 +2856,9 @@ async function composeRom() {
       else if (state.emu && state.emu.v1) { if (!emb || !E.v1Embedded()) throw new Error(t('emuMissing')); rom = E.v1Patch(rom, state.emu.rom, E.v1Embedded(), emb.stub, { lang, clock: state.emuClock !== false }); }
       else if (state.emu && state.emu.t7) { if (!emb || !E.t7Embedded()) throw new Error(t('emuMissing')); rom = E.t7Patch(rom, state.emu.rom, state.emu.figs, E.t7Embedded(), emb.stub, { lang }); }
       else if (state.emu && state.emu.t18) { if (!emb || !E.t18Embedded()) throw new Error(t('emuMissing')); rom = E.t18Patch(rom, state.emu.rom, E.t18Embedded(), emb.stub, { lang, launch: !!state.launch, spares: T18_FEW && state.t18Few ? T18_FEW_N : undefined, holes: T18_FEW && state.t18Few }).rom; }
-      else if (state.emu) { if (!emb) throw new Error(t('emuMissing')); rom = E.emuPatch(rom, state.emu.guest, emb.app, emb.stub, { lang, pack: !!state.emuPack }).rom; }
+      else if (state.emu) { if (!emb) throw new Error(t('emuMissing')); rom = E.emuPatch(rom, state.emu.guest, emb.app, emb.stub, { lang, pack: !!state.emuPack, avoid: state.emu.avoid }).rom; }
       else rom = t18Back(E.emuRemove(rom));
-    } catch (e) { toast(e && e.needPack ? t('packNeed') : t('emuFail', { e: em(e) }), true); return null; }
+    } catch (e) { toast(e && e.needPack ? t(state.emuSpareFix ? 'packSpare' : 'packNeed') : t('emuFail', { e: em(e) }), true); return null; }
     if (t18Keep.some(([a, b]) => rom.subarray(a, b).some((v, i) => v !== romMain0[a + i]))) { toast(t('emuFail', { e: t('t18Clash') }), true); return null; }
   }
   if (state.t7save && F.emuType(rom) === 't7' && !doomL) rom = SV.t7SaveIn(rom, state.t7save);
@@ -2720,7 +2895,7 @@ async function composeRom() {
   if (state.sixWant && needSrc && !state.six && !S6.sixInfo(rom)) { toast(t('sixNeed'), true); return null; }
   const sixHave = S6.sixInfo(rom);
   if (sixHave && needSrc && !state.six && sixHave.version >= S6.VERSION && !sixSame(sixHave)) { toast(t('sixPlanetNeed'), true); return null; }
-  if ((state.six || (state.sixWant && !needSrc) || (!needSrc && sixHave)) && !(sixHave && sixHave.version >= S6.VERSION && sixSame(sixHave) && !(S6.sixStale && S6.sixStale(sixHave)))) {
+  if ((state.six || (state.sixWant && !needSrc) || (!needSrc && sixHave)) && !(sixHave && sixHave.version >= S6.VERSION && sixSame(sixHave) && !(S6.sixStale && S6.sixStale(sixHave)) && !(state.six && S6.sixHuntBgNeeded && S6.sixHuntBgNeeded(rom)) && !(state.six && S6.SIX_PL2 && S6.sixMatchingResultNeeded(rom)))) {
     if (state.doom || doomInstalled() || state.emu) { toast(t('sixFail', { e: t('sixApp') }), true); return null; }
     if (state.extras && state.extras.length) { toast(t('appSix'), true); return null; }
     try { rom = S6.sixApply(rom, state.six, S6.embedded(), { planet: state.sixPlanet !== false, fieldMenu: state.sixMenu !== false }); }
@@ -2728,6 +2903,7 @@ async function composeRom() {
   }
   if (S6.DNA && S6.sixInfo(rom)) rom = S6.sixDna(rom, S6.embedded(), true);
   if (S6.HUNT && S6.sixInfo(rom)) rom = S6.sixHunt(rom);   // 1.7.3 test23: egg hunt per field
+  if (S6.sixShopUpdate && S6.sixInfo(rom)) { try { rom = S6.sixShopUpdate(S6.sixLabGamesUpdate(S6.sixFieldsUpdate(rom, S6.embedded()), S6.embedded())); if (S6.SIX_PL2) rom = S6.sixMatchingResultUpdate(S6.sixSceneUpdate(rom, S6.embedded()), state.six); } catch (e) { toast(t('sixFail', { e: em(e) }), true); return null; } }   // SIX_PL
   if (S6.sixInfo(rom)) rom = S6.sixFix(rom);   // the archive may have moved: rain pictures point to 0xF00000
   // more emulators (1.6.0): the old blocks go, the list is placed again from the top of the emulator area
   let apps = [], appsLow = 0;
@@ -2800,12 +2976,14 @@ function devRender(msg) {
   const ser = !!(navigator.serial && FL.embedded());
   $('btnConn').disabled = !ser || dv.run;
   $('btnDump').disabled = !dv.d || dv.run;
-  $('btnWrite').disabled = !dv.d || dv.run || !state.ctx;
+  $('btnWrite').disabled = !dv.d || dv.run || !state.ctx || !!dv.mylabReal;   // MYLAB_GUARD: never on a real My Lab
   $('btnSaveRead').disabled = $('btnSaveWrite').disabled = $('btnParaIn').disabled = !dv.d || dv.run;
+  if (SV_CLOCK()) { $('clkBox').hidden = false; $('btnClkRead').disabled = !dv.d || dv.run; $('btnClkSync').disabled = $('btnClkSet').disabled = $('clkIn').disabled = !dv.d || dv.run || !dv.clk || dv.clkD !== dv.d; }
   $('devOnly').disabled = $('devKeep').disabled = dv.run;
   $('btnDevStop').hidden = !dv.run;
   $('btnRescueTest').disabled = $('btnRescueBack').disabled = !dv.d || dv.run;
-  $('devInfo').textContent = dv.d ? t('devOn', { ed: dv.d.info.name, mb: dv.d.info.capacity >> 20, l: dv.loaded ? t('devLoaded') : '' }) : t('devNone');
+  if (ML && ML.MYLAB_PORT && !MYLAB_ROM) { $('mlBox').hidden = false; $('btnMlWrite').disabled = !dv.d || dv.run || !state.mylab || !!dv.mylabReal; $('btnMlSave').disabled = !state.mylab; $('btnMlOpen').disabled = dv.run; mlProgRender(); }
+  $('devInfo').textContent = dv.d ? t('devOn', { ed: dv.mylab ? t(dv.mylabReal ? 'mlDevReal' : 'mlDev') : dv.d.info.name, mb: dv.d.info.capacity >> 20, l: dv.loaded ? t('devLoaded') : '' }) : t('devNone');
   if (msg !== undefined) $('devStat').textContent = msg;
   else if (!ser) $('devStat').textContent = t('devNoSerial');
   else if (dv.d && !state.ctx && !dv.run) $('devStat').textContent = t('devNeedRom');
@@ -2813,18 +2991,144 @@ function devRender(msg) {
 }
 /* Flasher errors and notes carry a code; German has its own texts, English uses the module's */
 function flMsg(x) { return x && x.code && lang !== 'en' && T[lang]['fl_' + x.code] ? t('fl_' + x.code, x.p) : (x.message || x.text || String(x)); }
+/* 1.7.7 ETA_SHOW: time left from the speed so far in this step (after 3 s). While writing the check afterwards is
+ * counted as long as the compare before took (both ask the same 256 checksums).
+ * test37 ETA_ADAPT: the speed of the last 2.5 s (not the average since the start: blocks that differ are slow, the same
+ * ones fast, the estimate followed too late), shown after 1.5 s. The check after writing: 256 times the time of a block
+ * that was the same when comparing (the compare also wrote down the slow, different ones: with a few blocks written
+ * it said 20 s, done in 1). */
+const ETA_SHOW = true, ETA_ADAPT = true, eta = { ph: '', t0: 0, d0: 0, cmp: 0, cmpT0: 0, pts: [], steps: [], tl: 0 };
+function etaText(ph, done, total) {
+  const now = Date.now();
+  if (ph !== eta.ph) {
+    if (eta.ph === 'compare' && eta.cmpT0) {
+      eta.cmp = now - eta.cmpT0;
+      if (ETA_ADAPT && eta.steps.length) { const s = eta.steps.slice().sort((x, y) => x - y); eta.cmp = s[Math.floor(s.length / 4)] * 256; }
+    }
+    if (ph === 'compare') { eta.cmpT0 = now; eta.steps = []; } else if (ph === 'read' || ph === 'load') eta.cmp = 0;
+    eta.ph = ph; eta.t0 = now; eta.d0 = done; eta.pts = [[now, done]]; eta.tl = now;
+  } else if (ETA_ADAPT) {
+    if (ph === 'compare' && done > eta.pts[eta.pts.length - 1][1]) eta.steps.push(now - eta.tl);
+    eta.tl = now; eta.pts.push([now, done]);
+    while (eta.pts.length > 2 && now - eta.pts[1][0] >= 2500) eta.pts.shift();
+  }
+  if (!ETA_ADAPT) {
+    const dt = now - eta.t0, dd = done - eta.d0;
+    if (dt < 3000 || dd <= 0 || done >= total) return '';
+    let left = (total - done) * dt / dd + (ph === 'write' ? eta.cmp : 0);
+    const sec = Math.max(1, Math.round(left / 1000)), m = Math.floor(sec / 60), ss = String(sec % 60).padStart(2, '0');
+    return '  ' + t('etaLeft', { t: m + ':' + ss });
+  }
+  const [t1, d1] = eta.pts[0], dt = now - t1, dd = done - d1;
+  if (now - eta.t0 < 1500 || dt <= 0 || dd <= 0 || done >= total) return '';
+  const left = (total - done) * dt / dd + (ph === 'write' ? eta.cmp : 0);
+  const sec = Math.max(1, Math.round(left / 1000)), m = Math.floor(sec / 60), ss = String(sec % 60).padStart(2, '0');
+  return '  ' + t('etaLeft', { t: m + ':' + ss });
+}
 function devProg(ph, done, total) {
   $('devBar').style.width = (total ? Math.min(100, done / total * 100) : 0).toFixed(1) + '%';
   const big = total >= 0x400000, u = big ? 1 << 20 : 1024;
   const n = ph === 'write' ? done + ' / ' + total : (done / u | 0) + ' / ' + (total / u | 0) + (big ? ' MB' : ' KB');
-  $('devStat').textContent = t('ph' + ph) + '  ' + n;
+  $('devStat').textContent = t('ph' + ph) + '  ' + n + (ETA_SHOW ? etaText(ph, done, total) : '');
 }
 async function devTask(fn) {
-  dv.run = true; dv.cancel = false; devRender('');
+  dv.run = true; dv.cancel = false; if (ETA_SHOW) { eta.ph = ''; eta.cmp = 0; eta.cmpT0 = 0; } devRender('');
   let msg;
   try { await fn(); msg = $('devStat').textContent; }
   catch (e) { msg = dv.cancel ? t('devCancelled') : t('devErr', { e: flMsg(e) }); }
   dv.run = false; devRender(msg);
+}
+/* 1.7.7 test15 MYLAB_PORT: the user's own My Lab ROM on the Paradise (mylab.js). Writing it keeps the device's My Lab
+ * progress when the device already runs it; a Paradise is overwritten after a question (the backup is the way back). */
+function mlOpenBuf(buf, name) {
+  const st = ML.check(buf);
+  if (st === 'no') { toast(t('mlNot'), true); return false; }
+  if (st === 'version') { toast(t('mlVersion'), true); return false; }
+  let img = buf;
+  if (st === 'ok') { try { img = ML.build(buf); } catch (e) { toast(e.code === 'adapter' ? t('fl_adapter') : t('mlVersion'), true); return false; } }
+  state.mylab = { img, base: img, port: st === 'port', progs: [], name: name.replace(/\.bin$/i, '') };
+  $('mlInfo').textContent = st === 'port' ? t('mlIsPort') : t('mlReady', { v: ML.version(buf) });
+  mlProgRender();
+  $('device').hidden = false; devRender();
+  return true;
+}
+/* 1.7.7 test21 MYLAB_APPS: programs next to the My Lab (started from its wheel menu), placed as in a ROM without the
+ * Paradise. Not: DOOM, Wolfenstein, T18Emu (fixed places or too big). */
+function mlProgRender() {
+  if (!ML || !ML.MYLAB_APPS) return;
+  const m = state.mylab, l = m ? (m.port ? ML.apps(m.img).map((a) => a.name) : m.progs.map((x) => E.extraName(x))) : [];
+  $('btnMlProg').hidden = false; $('btnMlProg').disabled = !m || m.port || dv.run;
+  $('btnMlProgClear').hidden = !m || m.port || !m.progs.length;
+  $('mlProgs').textContent = l.length ? t('mlProgList', { l: l.join(', ') }) : '';
+}
+function mlProgX(g, fname) {
+  if (E.gbDetect(g)) { if (E.gbColorOnly(g) && !E.gbIsColor(g)) return null; return { kind: 'gb', rom: g, keys: gbKeysNow().slice(), inv: state.gbInv !== false }; }
+  if (E.pmDetect(g)) return { kind: 'pm', rom: g, title: E.pmTitle(fname), keys: pmKeysNow().slice(), inv: state.pmInv !== false, bios: state.pmBios || null };
+  if (E.smsDetect(g, fname)) return { kind: 'sms', rom: g, title: E.smsTitle(fname), gg: E.smsGameGear(g, fname), keys: smsKeysNow().slice(), inv: state.smsInv !== false };
+  if (E.v1Detect(g)) return { kind: 'v1', rom: g };
+  if (E.t7Detect(g)) return { rom: g };
+  try { const dev = E.emuDetect(g); try { E.packGuest(g, dev); } catch (e1) { E.packGuest(g, dev, { lz: true }); } return { kind: 'tama', guest: g, dev }; } catch (e) { return null; }
+}
+/** The port with its programs (throws when they do not fit). */
+function mlCompose(progs) {
+  const m = state.mylab; let img = new Uint8Array(m.base);
+  if (!progs.length) return img;
+  const P = { t7: E.t7Embedded(), tama: E.embedded() && E.embedded().app, v1: E.v1Embedded() };
+  const r = E.appsPlace(img, progs, P, { lang, clock: false, nfc: true, launch: true, clean: true, noClock: true, keep: ML.reserved(), dlApp: null });
+  img = r.rom; ML.appTable(img, r.list.map((a) => ({ off: a.off, name: a.name })));
+  return img;
+}
+if (ML && ML.MYLAB_APPS) {
+  $('btnMlProg').onclick = () => { if (state.mylab && state.mylab.port) { toast(t('mlProgPort'), true); return; } $('mlProgFile').click(); };
+  $('mlProgFile').onchange = async () => {
+    const fs = [...$('mlProgFile').files]; $('mlProgFile').value = '';
+    const m = state.mylab; if (!m || m.port) return;
+    const next = m.progs.slice();
+    for (const f of fs) {
+      const x = mlProgX(new Uint8Array(await f.arrayBuffer()), f.name);
+      if (!x) { toast(t('mlProgBad', { f: f.name }), true); continue; }
+      if (next.length >= 12) { toast(t('appMax'), true); break; }
+      next.push(x);
+    }
+    try { m.img = mlCompose(next); m.progs = next; }
+    catch (e) { toast(e && e.room ? t(e.frag ? 'noRoomFrag' : 'noRoomKB', { k: e.missing }) : t('appFail', { e: em(e) }), true); }
+    mlProgRender(); devRender();
+  };
+  $('btnMlProgClear').onclick = () => { const m = state.mylab; if (!m) return; m.progs = []; m.img = m.base; mlProgRender(); devRender(); };
+}
+if (ML && ML.MYLAB_PORT) {
+  $('btnMlOpen').onclick = () => $('mlFile').click();
+  $('mlFile').onchange = async () => { const f = $('mlFile').files[0]; $('mlFile').value = ''; if (f) mlOpenBuf(new Uint8Array(await f.arrayBuffer()), f.name); };
+  $('btnMlSave').onclick = () => { if (state.mylab) download(state.mylab.img, state.mylab.name + '-paradise.bin'); };
+  $('btnMlWrite').onclick = async () => {
+    if (!state.mylab || !dv.d) return;
+    let port = false;
+    try { port = dv.mylab && String.fromCharCode(...(await dv.d.read(ML.PDX_OFF, 0x1000)).subarray(12, 16)) === 'PXML'; } catch (e) { port = false; }
+    if (!port && !confirm(t('mlSure'))) return;
+    const keep = port && $('devKeep').checked;
+    devTask(async () => {
+      const plan = keep ? async (dev, image, changed) => {
+        const img = new Uint8Array(image), prot = [];
+        for (let a = ML.SAVE_FROM; a < ML.SAVE_TO; a += 0x1000) if (changed.has(a)) { img.set(await dev.read(a, 0x1000), a); prot.push(a); }
+        // 1.7.7 test21 MYLAB_APPS: the same programs at the same places: their saves (empty in the image) stay too
+        if (ML.MYLAB_APPS && ML.apps(img).length) {
+          const t0 = await dev.read(ML.APP_TAB, 0x1000), t1 = img.subarray(ML.APP_TAB, ML.APP_TAB + 0x1000);
+          if (t0.every((v, i) => v === t1[i])) for (const a of [...changed].sort((x, y) => x - y)) {
+            if (a >= ML.SAVE_FROM && a < ML.SAVE_TO) continue;
+            let ff = true; for (let i = a; i < a + 0x1000 && ff; i++) ff = img[i] === 0xFF;
+            if (ff) { img.set(await dev.read(a, 0x1000), a); prot.push(a); }
+          }
+        }
+        return { image: img, notes: [], kept: prot.length, protectedSectors: prot };
+      } : null;
+      const r = await dv.d.write(state.mylab.img, { onlyChanged: $('devOnly').checked, keep: plan, rescueApp: FL.embedded(), onImage: (x) => stashPut(x) }, devProg, () => dv.cancel);
+      await stashDel();
+      dv.mylab = true;
+      let m = t('mlDone', { w: r.written, k: r.kept ? t('devKept', { k: r.kept }) : '' });
+      if (r.notes.length) m += '\n' + r.notes.map(flMsg).join('\n');
+      devRender(m);
+    });
+  };
 }
 $('btnDevice').onclick = () => { $('device').hidden = !$('device').hidden; devRender(); };
 $('btnHelp').onclick = () => { $('helpBox').hidden = !$('helpBox').hidden; };
@@ -2833,7 +3137,7 @@ $('btnDevStop').onclick = () => { dv.cancel = true; };
 /* 1.6.9: simulated playdate partner for the Paradise (src/visit.js). Same link key and serial transport as the
  * flash app loader (src/flash.js). */
 const VS = { io: null, v: null };
-const VIS_ED = [['land', 'Land'], ['water', 'Water'], ['sky', 'Sky'], ['jade', 'Jade Forest'], ['tropics', 'Tropics'], ['glacier', 'Glacier']];
+const VIS_ED = [['land', 'Land'], ['water', 'Water'], ['sky', 'Sky'], ['jade', 'Jade Forest'], ['tropics', 'Tropics'], ['glacier', 'Glacier']].concat(VISIT_NEON_UI ? [['neon', 'Neon Planets']] : []);   // 1.7.7
 function visKey() { return window.ParamixVisit.parseKey(FL.linkKey); }
 function visStat(m) { $('visStat').textContent = m; }
 function visEdName() { const e = $('visEd').value; const x = VIS_ED.find((a) => a[0] === e); return x ? x[1] : e; }
@@ -2849,11 +3153,69 @@ function visRender() {
   sel.onchange = () => { try { localStorage.setItem('pmxVisitEd', sel.value); } catch (e) {} if (VS.io && (!VS.v || VS.v.state.phase === 'wait' || VS.v.state.phase === 'done' || VS.v.state.phase === 'error')) visArm(); };
   visRender();
 }
+/* 1.7.7 VIS_PICK: visit or gift; the visitor and the gifts come from the loaded ROM */
+function visGift() { return VIS_PICK && $('visMode').value === 'g'; }
+function visFill() {
+  const m = $('visMode'), who = $('visWho'), gs = $('visGift');
+  if (!VIS_PICK) { m.hidden = who.hidden = true; return; }
+  const mv = m.value || 'p'; m.innerHTML = '';
+  for (const [v, k] of [['p', 'visModeP'], ['g', 'visModeG']]) { const o = document.createElement('option'); o.value = v; o.textContent = t(k); m.appendChild(o); }
+  m.value = mv;
+  const rom = state.ctx && state.ctx.rom, keepW = who.value, keepG = gs.value;
+  who.innerHTML = ''; gs.innerHTML = '';
+  const own = document.createElement('option'); own.value = ''; own.textContent = t('visWhoOwn'); who.appendChild(own);
+  if (rom) {
+    try {
+      const vs = window.ParamixVisit.visitorsOf(state.ctx, C), recs = new Map(C.charTable(state.ctx.files[0]).map((c) => [c.id, c]));
+      for (const [st, k] of [[5, 'visWhoA'], [4, 'visWhoT'], [3, 'visWhoK']]) {
+        const g = document.createElement('optgroup'); g.label = t(k);
+        const l = vs.filter((v) => v.stage === st).map((v) => ({ id: v.id, n: C.textGet(rom, recs.get(v.id).name) || String(v.id) })).sort((a, b) => a.n.localeCompare(b.n));
+        for (const v of l) { const o = document.createElement('option'); o.value = v.id; o.textContent = v.n; o.dataset.st = st; g.appendChild(o); }
+        if (l.length) who.appendChild(g);
+      }
+      const seen = new Set();
+      for (const it of F.itemCatalog(rom)) { const n = C.textGet(rom, it.text); if (!n || seen.has(n)) continue; seen.add(n); const o = document.createElement('option'); o.value = it.id; o.textContent = n; gs.appendChild(o); }
+    } catch (e) { /* no tables: own Tama only */ }
+  }
+  if ([...who.options].some((o) => o.value === keepW)) who.value = keepW;
+  if ([...gs.options].some((o) => o.value === keepG)) gs.value = keepG;
+  visShow();
+}
+function visShow() {
+  if (!VIS_PICK) return;
+  const g = visGift(), o = $('visWho').selectedOptions[0];
+  $('visEd').hidden = g; $('visWho').hidden = g; $('visGift').hidden = !g;
+  $('visBreedL').hidden = g || !(o && o.dataset.st === '5');
+}
+if (VIS_PICK) {
+  const re = () => { visShow(); if (VS.io && (!VS.v || ['wait', 'done', 'error'].includes(VS.v.state.phase))) visArm(); };
+  $('visMode').onchange = re; $('visWho').onchange = re; $('visGift').onchange = re; $('visBreed').onchange = re;
+  visFill();
+}
+function visItemName(id) { try { const it = F.itemCatalog(state.ctx.rom).find((x) => x.id === id); return (it && C.textGet(state.ctx.rom, it.text)) || String(id); } catch (e) { return String(id); } }
 function visArm() {
   if (VS.v) VS.v.stop();
   const ed = visEdName();
+  if (visGift()) {
+    const id = +$('visGift').value;
+    if (!id) { visStat(t('giftNone')); return; }
+    VS.v = window.ParamixVisit.createVisitor({
+      gift: id, key: visKey(), send: (b) => VS.io.write(b),
+      log: (e, i) => {
+        if (e === 'start') visStat(t('visRun'));
+        else if (e === 'sent' && i.kind === 'caps') visStat(t('giftPick'));
+        else if (e === 'done') { visStat(t('giftDone', { n: i.theirGift ? visItemName(i.theirGift) : '?' })); setTimeout(() => { if (VS.io) visArm(); visStat(t('giftDone', { n: i.theirGift ? visItemName(i.theirGift) : '?' })); }, 500); }
+        else if (e === 'error') { visStat(i.text === 'key' ? t('visBadKey') : t('visErr', { e: i.text })); if (i.text !== 'key') setTimeout(() => { if (VS.io) visArm(); }, 1000); }
+      },
+    });
+    visStat(t('giftWait'));
+    return;
+  }
+  const who = VIS_PICK ? +$('visWho').value : 0, ctx = state.ctx;
   VS.v = window.ParamixVisit.createVisitor({
     edition: $('visEd').value, key: visKey(),
+    visitor: who && ctx ? (their) => window.ParamixVisit.visitorGhost(their, ctx, C, who) : undefined,
+    breed: !!who && !$('visBreedL').hidden && $('visBreed').checked,
     send: (b) => VS.io.write(b),
     log: (e, i) => {
       if (e === 'start') visStat(t('visRun'));
@@ -2897,6 +3259,7 @@ $('btnConn').onclick = async () => {
       throw e;
     }
     dv.d = r.dev; dv.loaded = r.loaded;
+    dv.mylab = false; dv.mylabReal = false; if (ML && ML.MYLAB_PORT) try { const h = await dv.d.read(0x100000, 0x1000); dv.mylab = String.fromCharCode(...h.subarray(0, 7)) === 'SN_FWIN'; if (dv.mylab) dv.mylabReal = await dv.d.realMyLab(); } catch (e) { dv.mylab = false; }
     devRender(t('devReady'));
     await rescueCheck();
   });
@@ -2937,6 +3300,7 @@ async function saveCarry(d, c1) {
     if (m === 0x43584D50) {   // TamaEmu: its firmware with the pet's own writes, spare pages, from the device
       const cfg = o === 0xA0000 ? romEmuCfg(r0) : SV.emuCfg(r0.subarray(o, o + 0x1000)); if (!cfg) continue;
       const end = cfg.spareEnd || cfg.guestOff + cfg.guestSize; await pull(cfg.guestOff, end);
+      if (E.MAIN_FAR && cfg.farK) await pull(cfg.farOff, 0xFF0000);   // MAIN_FAR: the blocks behind the Paradise's save
       const g = await SV.emuGuestAsync((a, n) => base.subarray(a, a + n), cfg), me = { kind: 'tama', guest: g, dev: cfg.dev };
       // 1.7.6 DLC_KEEP: download items the Studio put into the stores go into the device's firmware (before they were lost)
       const withItems = (gs, key) => { if (!DLC_KEEP || !gs || gs.length !== g.length) return g; const m = new Uint8Array(g); for (const [a, z] of E.dlcAreas(cfg.dev)) m.set(gs.subarray(a, z), a); if (stampFor(key) >= 0) E.saveFlag(m, cfg.dev, stampFor(key)); return m; };
@@ -2959,6 +3323,7 @@ async function saveCarry(d, c1) {
   return out;
 }
 $('btnWrite').onclick = async () => {
+  if (MYLAB_ROM && state.mylabRom) { const c0 = await busy(composeRom); if (c0) await mlWrite(c0.rom); return; }
   let c = await busy(composeRom); if (!c) return;
   const keep = $('devKeep').checked;
   if (!packOk(c.rom)) return;
@@ -3562,11 +3927,12 @@ $('btnSaveRead').onclick = () => devTask(async () => {
     // read less: if the loaded ROM has the same firmware layout, only the sectors that differ
     let base = null;
     const rc = state.ctx && romEmuCfg(state.ctx.rom);
-    if (rc && rc.guestOff === cfg.guestOff && rc.guestSize === cfg.guestSize && rc.kind === cfg.kind && rc.map.every((v, i) => v === cfg.map[i])) {
+    if (rc && rc.guestOff === cfg.guestOff && rc.guestSize === cfg.guestSize && rc.kind === cfg.kind && rc.farOff === cfg.farOff && rc.farK === cfg.farK && rc.map.every((v, i) => v === cfg.map[i])) {
       const end = Math.max(cfg.spareEnd || 0, (cfg.guestOff + cfg.guestSize + 0xFFFF) & ~0xFFFF);
       const diff = await d.changed(state.ctx.rom, devProg, cancel, cfg.guestOff & ~0xFFFF, Math.min(end, 0x1000000));
       base = new Uint8Array(state.ctx.rom);
       for (const s of diff) base.set(await d.read(s, 0x1000), s);
+      if (E.MAIN_FAR && cfg.farK) for (const s of await d.changed(state.ctx.rom, devProg, cancel, cfg.farOff, 0xFF0000)) base.set(await d.read(s, 0x1000), s);
     }
     const read = base ? (x, k) => base.subarray(x, x + k) : (x, k) => d.read(x, k);
     const g = await SV.emuGuestAsync(read, cfg, base ? null : devProg);
@@ -3575,6 +3941,42 @@ $('btnSaveRead').onclick = () => devTask(async () => {
   }
   devRender(t('devSaveGot', { n: names.join(', ') }) + (clock ? '' : ' ' + t('devSaveClockNo')));
 });
+/* 1.7.7 DEV_CLOCK (idea from ParaLab 0.2.58): read and set the game's clock on the device. The game keeps its clock
+ * as base in the settings block plus the RTC seconds counter; setting it changes the base. */
+function SV_CLOCK() { return !!(window.ParamixSaves && window.ParamixSaves.DEV_CLOCK); }
+function clkFmt(sec) { try { return new Intl.DateTimeFormat(lang === 'en' ? 'en-GB' : 'de-CH', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }).format(sec * 1000); } catch (e) { return new Date(sec * 1000).toISOString().slice(0, 16).replace('T', ' '); } }
+async function clkLive(d) {
+  const ed = d.info.edition, pages = new Map();
+  for (const a of SV.setAddrs(ed)) pages.set(a, await d.read(a, 0x1000));
+  const so = SV.setOf(pages, ed); if (!so) return null;
+  const clock = SV.gameClock(so.p, await d.clockRead());
+  return clock && { clock, so, ed };
+}
+$('btnClkRead').onclick = () => devTask(async () => {
+  const d = dv.d, x = await clkLive(d);
+  dv.clk = x && x.clock; dv.clkD = d;
+  if (x) $('clkIn').value = new Date(x.clock.now * 1000).toISOString().slice(0, 16);
+  devRender(x ? t('clkNow', { t: clkFmt(x.clock.now) }) : t('clkNo'));
+});
+function clkSet(target) {
+  const d = dv.d; if (!d || !dv.clk || dv.clkD !== d) return;
+  if (!confirm(t('clkSure', { t: clkFmt(target) }))) return;
+  devTask(async () => {
+    const x = await clkLive(d);
+    if (!x) { dv.clk = null; devRender(t('clkNo')); return; }
+    if (Math.abs(target - x.clock.now) < 2) { devRender(t('clkSame')); return; }
+    const p = SV.changeGameClock(x.so.p, x.clock, target);
+    if (!p) { devRender(t('clkRange')); return; }
+    const want = target - x.clock.counter;
+    await d.writeSectors(SV.clockPlan(x.ed, x.so.at, p), devProg, () => dv.cancel, FL.embedded());
+    const y = await clkLive(d);
+    if (!y || y.clock.now - y.clock.counter !== want) throw new Error(t('clkFail'));
+    dv.clk = y.clock;
+    devRender(t('clkDone', { t: clkFmt(y.clock.now) }));
+  });
+}
+$('btnClkSync').onclick = () => { const n = new Date(); clkSet(Math.floor(n.valueOf() / 1000) - n.getTimezoneOffset() * 60); };
+$('btnClkSet').onclick = () => { const v = $('clkIn').value, sec = Date.parse(v + ':00Z') / 1000; if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v) && Number.isFinite(sec)) clkSet(sec); };
 $('btnSaveWrite').onclick = () => { g_slotIn = 'live'; $('fileSave').value = ''; $('fileSave').click(); };
 $('fileSave').onchange = async (e) => {
   const f = e.target.files[0]; if (!f || !dv.d) return;

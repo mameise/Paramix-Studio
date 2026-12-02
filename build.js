@@ -75,15 +75,18 @@ let feld = fs.readFileSync(__dirname + '/src/feld.js', 'utf8');
   const d = (f) => fs.readFileSync(__dirname + '/feld/' + f).toString('base64');
   for (const f of ['feld.bin', 'stub_feld_tpl.bin']) if (!fs.existsSync(__dirname + '/feld/' + f)) throw new Error('feld/' + f + ' fehlt');
   feld = feld.replace('__FELD_B64__', d('feld.bin')).replace('__FELD_STUB_B64__', d('stub_feld_tpl.bin'));
+  if (fs.existsSync(__dirname + '/feld/paradise-care.bin')) feld = feld.replace('__FELD_CARE_B64__', d('paradise-care.bin'));   // 1.7.7 CARE_AUTO
   if (fs.existsSync(__dirname + '/feld/feldc.bin')) feld = feld.replace('__FELDC_B64__', d('feldc.bin'));   // 1.7.2 CLEAN_ROM: menu for ROMs without the Paradise
   if (fs.existsSync(__dirname + '/feld/feld_s.bin')) feld = feld.replace('__FELDS_B64__', d('feld_s.bin')).replace('__FELDCS_B64__', d('feldc_s.bin'));   // 1.7.6 FELD_BIG: the 1.7.5 menu where the big one does not fit
 }
 // Six fields: helper page (source in six/src)
-let six = fs.readFileSync(__dirname + '/src/six.js', 'utf8');
+// 1.7.7 SIX_PL: the six fields extended by ZW Cai (ParaLab). false = the module and helper of 1.7.6.
+const SIX_PL = true;
+let six = fs.readFileSync(__dirname + (SIX_PL ? '/src/six.js' : '/src/six_176.js'), 'utf8');
 {
-  const f = __dirname + '/six/six.bin';
-  if (!fs.existsSync(f)) throw new Error('six/six.bin fehlt');
-  six = six.replace('__SIX_B64__', fs.readFileSync(f).toString('base64'));
+  const bin = (n) => { const f = __dirname + '/six/' + n + '.bin'; if (!fs.existsSync(f)) throw new Error('six/' + n + '.bin fehlt'); return fs.readFileSync(f).toString('base64'); };
+  six = six.replace('__SIX_B64__', bin(SIX_PL ? 'six' : 'six_176'));
+  if (SIX_PL) six = six.replace('__BOOK_B64__', bin('book')).replace('__BOOK_GEN1_B64__', bin('book-gen1')).replace('__BOOK_JADE_B64__', bin('book-jade'));
 }
 if (six.includes('</script')) throw new Error('script end tag inside source');
 // Flash app for the device tab (our own code, source in flash/src)
@@ -92,6 +95,15 @@ let flash = fs.readFileSync(__dirname + '/src/flash.js', 'utf8');
   const f = __dirname + '/flash/flashapp.bin';
   if (!fs.existsSync(f)) throw new Error('flash/flashapp.bin fehlt');
   flash = flash.replace('__FLASH_APP_B64__', fs.readFileSync(f).toString('base64'));
+}
+// 1.7.7 test15: My Lab on the Paradise (adapter: our own code, source in mylab/src)
+let mylab = fs.readFileSync(__dirname + '/src/mylab.js', 'utf8');
+{
+  const f = __dirname + '/mylab/pdx.bin';
+  if (!fs.existsSync(f)) throw new Error('mylab/pdx.bin fehlt');
+  mylab = mylab.replace('__MYLAB_PDX_B64__', fs.readFileSync(f).toString('base64'));
+  if (mylab.includes('</script')) throw new Error('script end tag inside source');
+  new (require('vm').Script)(mylab, { filename: 'mylab.js' });
 }
 // every script must parse (a stray quote in a text broke the whole page once)
 {
@@ -112,7 +124,7 @@ if (flash.includes('</script')) throw new Error('script end tag inside source');
 if (feld.includes('</script')) throw new Error('script end tag inside source');
 if (doom.includes('</script')) throw new Error('script end tag inside source');
 if (core.includes('</script') || app.includes('</script') || emu.includes('</script')) throw new Error('script end tag inside source');
-html = html.replace('__CORE__', () => core).replace('__EMU__', () => emu).replace('__DOOM__', () => doom).replace('__FELD__', () => feld).replace('__SIX__', () => six).replace('__FLASH__', () => flash).replace('__SAVES__', () => saves).replace('__VISIT__', () => visit).replace('__WOLF__', () => wolf).replace('__APP__', () => app).split('__VERSION__').join('v' + v);
+html = html.replace('__CORE__', () => core).replace('__EMU__', () => emu).replace('__DOOM__', () => doom).replace('__FELD__', () => feld).replace('__SIX__', () => six).replace('__FLASH__', () => flash).replace('__MYLAB__', () => mylab).replace('__SAVES__', () => saves).replace('__VISIT__', () => visit).replace('__WOLF__', () => wolf).replace('__APP__', () => app).split('__VERSION__').join('v' + v);
 fs.mkdirSync(__dirname + '/dist', { recursive: true });
 fs.writeFileSync(__dirname + '/dist/ParamixStudio.html', html);
 fs.writeFileSync(__dirname + '/dist/index.html', html);

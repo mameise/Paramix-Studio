@@ -316,7 +316,12 @@ int cpu_kmask_fix;
 static u32_t bz_shot_end; static u8_t bz_shot;
 void cpu_set_input_pin(pin_t pin, pin_state_t state)
 {
+#ifdef V1_K1_PULL
+	/* 1.7.7 test31: port index 0 or 1 (TamaLIB used 0 or 4, K10..K13 went past the array) */
+	u4_t old_state = (inputs[(pin & 0x4) >> 2].states >> (pin & 0x3)) & 0x1;
+#else
 	u4_t old_state = (inputs[pin & 0x4].states >> (pin & 0x3)) & 0x1;
+#endif
 
 	/* Trigger the interrupt if the state changed */
 	if (state != old_state) {
@@ -338,8 +343,17 @@ void cpu_set_input_pin(pin_t pin, pin_state_t state)
 	}
 
 	/* Set the I/O */
+#ifdef V1_K1_PULL
+	inputs[(pin & 0x4) >> 2].states = (inputs[(pin & 0x4) >> 2].states & ~(0x1 << (pin & 0x3))) | (state << (pin & 0x3));
+#else
 	inputs[pin & 0x4].states = (inputs[pin & 0x4].states & ~(0x1 << (pin & 0x3))) | (state << (pin & 0x3));
+#endif
 }
+#ifdef V1_K1_PULL
+/* 1.7.7 test31: K10..K13 as the toy has them: pull-ups, high when nothing is connected (TamaLIB left them low). Mothra
+ * and Genjintch read K13 as their debug pad: low there was the debug mode. Set by the program (session, setting). */
+void cpu_v1_k1(u4_t v) { inputs[1].states = v & 0xF; }
+#endif
 
 void cpu_sync_ref_timestamp(void)
 {
@@ -487,7 +501,11 @@ static u4_t get_io(u12_t n)
 
 		case REG_BUZZER_CTRL2:
 			/* Buzzer config 2 */
+#ifdef V1_BZ_HW
+			return (GET_IO_MEMORY(memory, n) & 0x3) | (bz_shot ? 0x8 : 0x0); // 1.7.7 test31: bit 3 while the shot sounds
+#else
 			return GET_IO_MEMORY(memory, n) & 0x3; // Buzzer ready
+#endif
 
 		case REG_CLK_WD_TIMER_CTRL:
 			/* Clock/Watchdog timer reset */
@@ -635,7 +653,13 @@ static void set_io(u12_t n, u4_t v)
 
 		case REG_BUZZER_CTRL2:
 			/* Buzzer config 2 */
+#ifdef V1_BZ_HW
+			/* 1.7.7 test31: as the chip: the width comes from 0xF74 bit 3 (31.25 or 62.5 ms), a shot still sounding is not
+			 * started again */
+			if ((v & 0x8) && !bz_shot) { bz_shot = 1; bz_shot_end = tick_counter + ((GET_IO_MEMORY(memory, REG_BUZZER_CTRL1) & 0x8) ? 2048u : 1024u); thw_buzzer_shot(1); }
+#else
 			if (v & 0x8) { bz_shot = 1; bz_shot_end = tick_counter + ((v & 0x4) ? 4096u : 1024u); thw_buzzer_shot(1); }
+#endif
 			break;
 
 		case REG_CLK_WD_TIMER_CTRL:

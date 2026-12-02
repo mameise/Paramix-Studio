@@ -7,6 +7,11 @@
 #define HCOLD
 #endif
 #include "hw.h"
+#ifdef PG_BIG
+#define HWZ __attribute__((minsize))   /* 1.7.7 test31: room for more spare pages (state.c): small, not per pixel */
+#else
+#define HWZ
+#endif
 #ifdef DISP_PACK
 #include "disp_pack.h"
 #else
@@ -144,7 +149,7 @@ static void spi_tx(const u8* p, u32 n){
   for(u32 g=0; (SPI_STAT & 0x10u) && g<SPIWAIT; g++){}
   SPI_CTRL |= 0xC0u;
 }
-static void lcd_cmd(u8 c, const u8* par, u32 n){
+HWZ static void lcd_cmd(u8 c, const u8* par, u32 n){
   LCD_DC(0); spi_tx(&c,1);
   if(n){ LCD_DC(1); spi_tx(par,n); LCD_DC(0); }
 }
@@ -186,7 +191,7 @@ HCOLD static void pwm2p(u32 mr1, u32 per, int first){
   REG(CT2+0x3C)=0x1Fu;
   REG(CT2+0x00)=1;
 }
-static void pwm2(u32 mr1, int first){ pwm2p(mr1, 0x17700u, first); }
+HWZ static void pwm2(u32 mr1, int first){ pwm2p(mr1, 0x17700u, first); }
 #ifdef BL_PWM
 /* 1.6.8 (test42): the light in percent, exactly as the Paradise firmware sets it. Traced in the Paradise
  * emulator: its brightness setting (settings block byte 8, bits 0..2) only changes timer 2 MR1:
@@ -198,13 +203,13 @@ static u32 g_bl_pct = 100u, g_bl_on = 1u;
  * the counter never restarts at MR3: one period lasts 2^32 cycles (60 s), the output is the same level all the
  * time, whatever MR1 is (also why the 1.6.6 tests showed nothing). MR3RST kept: a real 750 Hz PWM. The output
  * goes high at the MR1 match; high is light (MR1 = 0 was always bright), so MR1 = the dark part of the period. */
-static void bl_apply(int first){ u32 p = g_bl_pct;
+HWZ static void bl_apply(int first){ u32 p = g_bl_pct;
   if(p >= 100u){ g_pwm_mctrl = 0u; pwm2(0x17700u, first); return; }   /* full: exactly as before */
   g_pwm_mctrl = 0x400u; pwm2(0x17700u - 0x17700u * p / 100u, first); g_pwm_mctrl = 0u; }
 #else
 static void bl_apply(int first){ u32 p = g_bl_pct; pwm2(p >= 100u ? 0x17700u : (0x17700u * p / 100u ? 0x17700u * p / 100u : 1u), first); }
 #endif
-void hw_bl_set(u32 pct){ if(pct > 100u) pct = 100u; if(pct == g_bl_pct) return; g_bl_pct = pct; if(g_bl_on) bl_apply(0); }
+HWZ void hw_bl_set(u32 pct){ if(pct > 100u) pct = 100u; if(pct == g_bl_pct) return; g_bl_pct = pct; if(g_bl_on) bl_apply(0); }
 #endif
 TC_INIT static void backlight_on(void){
   REG(0x40007034u)=0;
@@ -372,7 +377,7 @@ void hw_backlight(int on){ pwm2(on ? 0u : 0x176FFu, 0); }
 #else
 void hw_backlight(int on){ pwm2(on ? 0u : 0x17700u, 0); }
 #endif
-void hw_wdt_feed(void){ REG(0x4000800Cu)=0x5AFA55AAu; REG(0x4000900Cu)=0x5AFA55AAu; }
+HWZ void hw_wdt_feed(void){ REG(0x4000800Cu)=0x5AFA55AAu; REG(0x4000900Cu)=0x5AFA55AAu; }
 
 TC_INIT void hw_init(void){
   wdt_off(); mailbox_clear(); clock_init(); periph_enable(); flashctl_init(); pin_mux();
@@ -419,7 +424,7 @@ void hw_push(const u16* fb, u32 stride, u32 x0, u32 y0, u32 x1, u32 y1){
 #ifdef FAST_LCD
 /* v0.8.17: display output in one piece per rectangle and 16 bytes per SPI pass (like the gamma tables
  * of the display setup, which run this way on the device). Before, per byte: wait, delay of 8, wait. */
-void hw_px_begin(u32 x0, u32 y0, u32 x1, u32 y1){
+HWZ void hw_px_begin(u32 x0, u32 y0, u32 x1, u32 y1){
   u8 ca[4]={0x00,(u8)(x0+2),0x00,(u8)(x1+1)};
   u8 ra[4]={0x00,(u8)(y0+1),0x00,(u8)(y1)};
   lcd_cmd(0x2a,ca,4); lcd_cmd(0x2b,ra,4);
@@ -429,7 +434,7 @@ void hw_px_begin(u32 x0, u32 y0, u32 x1, u32 y1){
 #ifdef HW_OPTS
 __attribute__((noinline, minsize)) static u32 px_dim(u32 v, u32 d){ u32 q=(v>>2)&0x39E7u; return d==1u ? v-q : d==2u ? (v>>1)&0x7BEFu : q; }
 #endif
-void hw_px_row(const u16* r, u32 n){
+HWZ void hw_px_row(const u16* r, u32 n){
   u8 b[16]; u32 k=0;
 #ifdef HW_OPTS
 #ifdef BL_PWM
