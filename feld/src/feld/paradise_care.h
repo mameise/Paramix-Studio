@@ -60,7 +60,24 @@ static inline void care_set_dirt(unsigned char *save,const struct CareLayout *la
  * and 0xB (injury) stay: the child's cold comes once, its bit says it has been (firmware test at 0x1001465C on gen3).
  * Clearing it made the game ask for the cold on every tick (screen back home, black, again), the Tama stayed sick. */
 #define CARE_COLD 1
+/* 1.7.8 CARE_DYING: pet+0x10 is the game's health state (2 cold, 3 injury, 4 DEATH countdown, 5 dying, 6 dead) and
+ * the first heal_timer word its countdown. Zeroing both while DEATH (event 8) waited made the game ask for DYING (12)
+ * at once (gen3 tick 0x10013844), then the next heal put the state back to 0: DYING stayed pending for good and held
+ * back EVOLUTION (1), the Tama never grew (Bernd's Glacier, FROZEN KID with 138 h stage age). Now the heal also takes
+ * back DEATH and DYING, which frees a save that is stuck already; a dead Tama (DEAD, 13) is left alone. */
+#ifndef CARE_DYING
+#define CARE_DYING 1
+#endif
+static inline unsigned care_event(const unsigned char *save,unsigned pet,unsigned event){
+  unsigned bit=1u<<(event&7u), byte=event>>3;
+  return (save[pet-0xAu+byte]&bit) && !(save[pet-5u+byte]&bit);
+}
 static inline void care_heal(unsigned char *save,const struct CareLayout *layout){
+#if CARE_DYING
+  unsigned pet=layout->pet;
+  if(care_event(save,pet,0xDu)) return;
+  save[pet-0xAu+1u]&=(unsigned char)~0x11u;   /* only the requests of 8 and 12; the second field stays as the game set it */
+#endif
   save[layout->pet+0x10u]=0;
   for(unsigned i=0;i<8u;i++) save[layout->heal_timer+i]=0;
 #if !CARE_COLD

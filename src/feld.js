@@ -301,6 +301,19 @@ function feldFind(rom, tpl) {
   return null;
 }
 
+/* 1.7.8 FORK_GUARD (GitHub: shops sold items without names after a device with a fork-built ROM got this Studio's ROM
+ * with its saves kept): the fork's Neon import keeps its code and item records in the page 0x107000 (header "NGRW",
+ * manifests "NZI1"/"NZN1" with their complement) and its menu has own flags (0x200..0x2000). This Studio puts six-field
+ * saves there and does not know the imported items, so such a ROM or device save must not be mixed with ours. */
+const FORK_GUARD = true, FORK_FLAGS = 0x3E00;
+function forkMarks(rom, tpl) {
+  if (!FORK_GUARD || !rom || rom.length < 0x108000) return false;
+  const v = u32(rom, 0x107004);
+  if (u32(rom, 0x107000) === 0x5747524E && (v === 1 || v === 2) && (u32(rom, 0x107008) & ~1) === 16) return true;
+  for (const [m, at] of [[0x31495A4E, 0x107FD0], [0x314E5A4E, 0x107FE0]]) if (u32(rom, at) === m && u32(rom, at + 8) === (~u32(rom, at + 4) >>> 0)) return true;
+  if (tpl) { const f = feldFind(rom, tpl); if (f && f.version >= 2 && (f.flags & FORK_FLAGS)) return true; }
+  return false;
+}
 /** More programs of the menu (version 5): { name0, apps: [{ src, name }] } (empty without). */
 function feldApps(rom, tpl) {
   const f = feldFind(rom, tpl), r = { name0: '', apps: [] };
@@ -740,13 +753,16 @@ function blTarget(rom, at) {
 function neonTravelPatch(rom, stub, restore = false) {
   const s = NT_SITE;
   if (!NEON_TRAVEL || rom.length < s + 16 || u32(rom, s - 4) !== 0x0082F3C0 || u32(rom, s + 6) !== 0x1068F643) return false;
+  const isBl = () => (u16(rom, s + 2) & 0xD000) === 0xD000 && (u16(rom, s) & 0xF800) === 0xF000 && u16(rom, s + 4) === 0xBF00;
   if (restore) {
-    if ((u16(rom, s + 2) & 0xD000) !== 0xD000 || (u16(rom, s) & 0xF800) !== 0xF000) return false;
+    if (!isBl()) return false;
     const at = blTarget(rom, s);
-    if (at < stub || at + 0x20 > stub + 0x1000 || u32(rom, at + 0x14) !== NT_OPT || u32(rom, at + 0x18) !== NT_MAGIC) return false;
-    w32(rom, s, NT_CHECK); w16(rom, s + 4, 0x2201); rom.fill(0xFF, at, at + 0x20);
+    const mine = at >= stub && at + 0x20 <= stub + 0x1000 && u32(rom, at + 0x14) === NT_OPT && u32(rom, at + 0x18) === NT_MAGIC;
+    if (!mine && !TOY_FOREIGN) return false;   // 1.7.8 TOY_FOREIGN: also the travel patch of another tool goes back
+    w32(rom, s, NT_CHECK); w16(rom, s + 4, 0x2201); if (mine) rom.fill(0xFF, at, at + 0x20);
     return true;
   }
+  if (TOY_FOREIGN && isBl()) { w32(rom, s, NT_CHECK); w16(rom, s + 4, 0x2201); }
   if (u32(rom, s) !== NT_CHECK || u16(rom, s + 4) !== 0x2201) return false;
   let top = stub + 0x1000; while (top > stub + 0x300 && !isFF(rom, top - 16, 16)) top -= 16;
   const at = top - 0x20;
@@ -761,7 +777,7 @@ function neonTravelPatch(rom, stub, restore = false) {
  * off at first). In the game's placement scene "ldrh r0,[r0,#22]; cmp r0,#3" becomes a bl to a helper in the stub page
  * that turns size 4 into 3 while the option is on (settings 0xFE4 = 0xD3; ParaLab uses 0xFCC, our AUTO CARE schedule).
  * Rendering and scripts use the item as it is. Same places as ParaLab per edition. */
-const TOY_ONE = true, F_TOY_ONE = 0x40000, TOY_ONE_SAVE = 0xFE4, TOY_ONE_MAGIC = 0x31594F54, TOY_ONE_ORIG = 0x28038AC0;
+const TOY_ONE = true, TOY_FOREIGN = true, F_TOY_ONE = 0x40000, TOY_ONE_SAVE = 0xFE4, TOY_ONE_MAGIC = 0x31594F54, TOY_ONE_ORIG = 0x28038AC0;
 const TOY_ONE_SITES = { gen1: [0x4D85C, 0x0540F8D0, 0x00C0F244], jade: [0x4F804, 0x0540F8D0, 0x00C0F244],
   gen3: [0x54FCC, 0x0544F8D0, 0x1084F244], neon: [0x55692, 0x0544F8D0, 0x009CF643] };
 function toyOnePatch(rom, stub, profile, restore = false) {
@@ -770,13 +786,18 @@ function toyOnePatch(rom, stub, profile, restore = false) {
   const [s, before, after] = e;
   if (u32(rom, s - 4) !== before || u32(rom, s + 4) !== 0xE7FFD110 || u32(rom, s + 8) !== after) return false;
   const opt = P.settings + TOY_ONE_SAVE;
+  const isBl = () => (u16(rom, s + 2) & 0xD000) === 0xD000 && (u16(rom, s) & 0xF800) === 0xF000;
   if (restore) {
-    if ((u16(rom, s + 2) & 0xD000) !== 0xD000 || (u16(rom, s) & 0xF800) !== 0xF000) return false;
+    if (!isBl()) return false;
     const at = blTarget(rom, s);
-    if (at < stub + 0x2E0 || at + 0x20 > stub + 0x1000 || u32(rom, at + 0x18) !== opt || u32(rom, at + 0x1C) !== TOY_ONE_MAGIC) return false;
-    w32(rom, s, TOY_ONE_ORIG); rom.fill(0xFF, at, at + 0x20);
+    const mine = at >= stub + 0x2E0 && at + 0x20 <= stub + 0x1000 && u32(rom, at + 0x18) === opt && u32(rom, at + 0x1C) === TOY_ONE_MAGIC;
+    // 1.7.8 TOY_FOREIGN (GitHub: TOYS missing in the TAMA menu): a bl from another tool (ParaLab's 1-slot toys, a helper
+    // elsewhere) also goes back to the original check; the words around it pin the place, the helper is not ours to clear
+    if (!mine && !TOY_FOREIGN) return false;
+    w32(rom, s, TOY_ONE_ORIG); if (mine) rom.fill(0xFF, at, at + 0x20);
     return true;
   }
+  if (TOY_FOREIGN && isBl()) w32(rom, s, TOY_ONE_ORIG);
   if (u32(rom, s) !== TOY_ONE_ORIG) return false;
   let top = stub + 0x1000; while (top > stub + 0x300 && !isFF(rom, top - 16, 16)) top -= 16;
   let at = top - 0x20;
@@ -1279,6 +1300,6 @@ function embedded() {
 }
 
 function emuType(rom) { const m = u32(rom, APP_OFF + 0x140); return m === 0x37584D50 ? 't7' : m === 0x38584D50 ? 't18' : m === 0x31584D50 ? 'v1' : m === PMXC && appKind(rom) === 2 ? 'tama' : ''; }
-root.ParamixFeld = { TOY_ONE, F_TOY_ONE, toyOnePatch, F_NEON_TRAVEL, neonTravelPatch, LOOK_ED, lookBlob, lookAt, lookSite, F_GPLAY, GPLAY, CLEAN_ROM, F_CLEAN, CLOCK_SEC, cleanReserved, cleanInfo, cleanBase, cleanApply, isClean, saveSlots, fieldOfSettings, lzPack, lzUnpack, slotPages, slotBuild, poolUsed, slotParse, FIELD_TEXT, characters, F_TAMA, F_SAVES, F_LAUNCH, isLaunch, launchRestore, emuType, familyOf, isSix, slotAddr, slotReadAsync, slotPlace, poolAddr, textTabelle, zeichenkette, edition, feldId, canFields, fieldNames, fieldNow, feldFind, feldSlots, feldStrip, feldApply, feldApps, appKind, itemCatalog, embedded, NAMES, F_FIELDS, F_BAG };
+root.ParamixFeld = { FORK_GUARD, forkMarks, thumbBl, TOY_ONE, F_TOY_ONE, toyOnePatch, F_NEON_TRAVEL, neonTravelPatch, LOOK_ED, lookBlob, lookAt, lookSite, F_GPLAY, GPLAY, CLEAN_ROM, F_CLEAN, CLOCK_SEC, cleanReserved, cleanInfo, cleanBase, cleanApply, isClean, saveSlots, fieldOfSettings, lzPack, lzUnpack, slotPages, slotBuild, poolUsed, slotParse, FIELD_TEXT, characters, F_TAMA, F_SAVES, F_LAUNCH, isLaunch, launchRestore, emuType, familyOf, isSix, slotAddr, slotReadAsync, slotPlace, poolAddr, textTabelle, zeichenkette, edition, feldId, canFields, fieldNames, fieldNow, feldFind, feldSlots, feldStrip, feldApply, feldApps, appKind, itemCatalog, embedded, NAMES, F_FIELDS, F_BAG };
 if (typeof module !== 'undefined') module.exports = root.ParamixFeld;
 })(typeof window !== 'undefined' ? window : globalThis);

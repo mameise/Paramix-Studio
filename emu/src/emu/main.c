@@ -435,6 +435,19 @@ extern uint8_t lcd_rall;
 #else
 #define LCD_ALL() ((void)0)
 #endif
+#ifdef PUSH_SMALL
+/* 1.7.8 PUSH_SMALL: one row of the guest's picture to the send buffer (both ways of push_dirty share it); the
+ * compiler had made a copy of the loop for every mix of on, inverted and BGR, 1.5 KB. Room for CARE_FILL and OPT_XFIX */
+__attribute__((noinline)) static void px_conv(u16 *d, const u16 *s, int n, u32 om, u32 im, int bgr){
+  if(bgr){
+#pragma clang loop unroll(disable) vectorize(disable)
+    for(int x=0;x<n;x++){ u32 p=(s[x]&om)^im; d[x]=(u16)(((p&0x1Fu)<<11)|(p&0x07E0u)|((p>>11)&0x1Fu)); } }
+  else {
+#pragma clang loop unroll(disable) vectorize(disable)
+    for(int x=0;x<n;x++) d[x]=(u16)((s[x]&om)^im); }
+}
+__attribute__((minsize))
+#endif
 static void push_dirty(Emu *e){
   Lcd *l=&e->lcd;
   if(l->dx1 < l->dx0 || l->dy1 < l->dy0){ g_still+=40; return; }
@@ -446,6 +459,9 @@ static void push_dirty(Emu *e){
   g_guest_drawn=1;
   int on = l->sleep_out && l->disp_on;
   int bgr = l->madctl & 0x08, inv = l->inverted;
+#ifdef PUSH_SMALL
+  u32 om = on ? 0xFFFFu : 0u, im = on && inv ? 0xFFFFu : 0u;
+#endif
 #ifdef LCD_ROWS
   /* v0.8.19: if the changes are scattered (two characters in different corners), send only the changed
    * pieces of each row instead of the whole bounding rectangle. Cost roughly estimated in bytes. */
@@ -460,12 +476,16 @@ static void push_dirty(Emu *e){
       for(int y=y0;y<y1;y++){
         if(lcd_rx0[y]>lcd_rx1[y]) continue;
         int a=lcd_rx0[y], b=lcd_rx1[y]+1; if(b>128) b=128;
+#ifdef PUSH_SMALL
+        px_conv(g_row + a, &l->gram[y][a], b-a, om, im, bgr);
+#else
         for(int x=a;x<b;x++){
           u16 p = on ? l->gram[y][x] : 0;
           if(on && inv) p=(u16)~p;
           if(bgr) p=(u16)(((p&0x1F)<<11)|(p&0x07E0)|(p>>11));
           g_row[x]=p;
         }
+#endif
         hw_px_begin((u32)a,(u32)y,(u32)b,(u32)y+1u); hw_px_row(g_row + a, (u32)(b-a)); hw_px_end();
       }
     }
@@ -477,12 +497,16 @@ static void push_dirty(Emu *e){
   hw_px_begin((u32)x0,(u32)y0,(u32)x1,(u32)y1);
 #endif
   for(int y=y0;y<y1;y++){
+#ifdef PUSH_SMALL
+    px_conv(g_row + x0, &l->gram[y][x0], x1-x0, om, im, bgr);
+#else
     for(int x=x0;x<x1;x++){
       u16 p = on ? l->gram[y][x] : 0;
       if(on && inv) p=(u16)~p;
       if(bgr) p=(u16)(((p&0x1F)<<11)|(p&0x07E0)|(p>>11));
       g_row[x]=p;
     }
+#endif
 #ifdef FAST_LCD
     hw_px_row(g_row + x0, (u32)(x1-x0));
 #else
@@ -759,7 +783,12 @@ __attribute__((noinline, minsize)) static void care_tick(u32 all){
 #else
 __attribute__((noinline, minsize)) static void care_tick(void){
   u8 *h=g_ach; if(!h) return;
-#endif if(*h<g_achm) *h=g_achm; if(*g_aca<g_acc) *g_aca=g_acc;
+#endif
+#ifdef CARE_FILL
+  /* 1.7.8 CARE_FILL: this line stood behind the #endif and was dropped: AUTO CARE and FULL CARE did not fill hunger
+   * and happy */
+  if(*h<g_achm) *h=g_achm; if(*g_aca<g_acc) *g_aca=g_acc;
+#endif
 #ifdef CARE_ALL
   /* sick (with the counter after it), poop, dirty: cleared as the game's medicine, toilet and bath do; then the open
    * call goes and a short C draws the room again */
@@ -1200,7 +1229,12 @@ OVL_FN static void menu_run(Emu *e){
         if(n & 0x80000000u){ u8 *p=care_p(e,c->hun)+c->pts; u32 x=(n>>28)&7u;
 #else
         if(n & 0x80000000u){ u8 *p=care_p(e,c->pts); u32 x=(n>>28)&7u;
-#endif n&=0x0FFFFFFFu;
+#endif
+#ifdef OPT_XFIX
+          /* 1.7.8 OPT_XFIX (GitHub: FULL CARE and AUTO CARE both opened the Gotchi Points): the mask stood behind the
+           * #endif and was dropped, the chosen line's bits stayed in the options and mixed with the next choice */
+          n&=0x0FFFFFFFu;
+#endif
 #ifdef CARE_WIN
           /* off -> on -> on a schedule (the three values asked) -> off */
           if(x==2u){ u32 w=g_optsec[4];
@@ -1486,6 +1520,17 @@ void Reset_Handler(void){
       else if(pend && ++quiet>3000u && (g_still>600u || quiet>120000u) && !e->flash_busy && !e->flash_state){ st_flush_guest(e, &g_sc); pend=0; g_n_gflash++; } }
 #endif
     u32 b=hw_buttons();
+#ifdef KEY_DEB
+    /* 1.7.8 KEY_DEB (GitHub: iD L, one press counted twice now and then): a worn key chatters; the guest's own check
+     * lets a gap of 15 ms through (measured in the device emulator). A press counts at once, a release only after the
+     * keys stood still for KEY_DEB ms, and a new press only KEY_DEB ms after a release */
+    { static u32 kb_, rb_, rt_, kr_; u32 up_, dn_;
+      if (b != rb_) { rb_ = b; rt_ = now; }
+      up_ = kb_ & ~b; dn_ = b & ~kb_;
+      if (up_ && now - rt_ >= KEY_DEB) { kb_ &= ~up_; kr_ = now; }
+      if (dn_ && now - kr_ >= KEY_DEB) kb_ |= dn_;
+      b = kb_; }
+#endif
     { static int lock=1;                    /* wait for the start buttons (A+C) to be released */
       g_st[14]=b | ((u32)lock<<8);
       if(lock){ if(b) b=0; else lock=0; } }

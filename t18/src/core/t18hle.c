@@ -68,6 +68,24 @@ static inline uint32_t im8(arm7_t *c, uint32_t a)
 static inline uint32_t g16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 static inline uint32_t g32(const uint8_t *p) { return g16(p) | g16(p + 2) << 16; }
 static inline const uint8_t *sp_(uint32_t a) { return t18_sram + (a - 0xF8000000u); }
+#ifdef T18_HLE_HOLEREC
+/* 1.7.8 T18_HLE_HOLEREC (GitHub: Sanrio, the call icon a striped block in the room): the layer list lies 0x38 bytes
+ * higher in sanrio (0xF800E3F0) than in fairy; with 27 layers its last records (the call icon on top) reach into the
+ * hole from 0xE600, where the emulator keeps its own data. The guest's bytes there are in the hole pages: a record is
+ * read from its page, one across a page edge from a copy. */
+static uint8_t hrec_x[20];
+static const uint8_t *hle_rec(const uint8_t *R0, uint32_t i)
+{
+    uint32_t o = (uint32_t)(R0 - t18_sram) + 20u * i;
+    if (!t18_hole_n(o, 20u)) return t18_sram + o;
+    if ((o >> 9) == ((o + 19u) >> 9) && o >= T18_HOLE_LO) return t18_sram_rp(o);
+    for (uint32_t k = 0; k < 20u; k++) hrec_x[k] = *t18_sram_rp(o + k);
+    return hrec_x;
+}
+#define RREC(R0, i) hle_rec((R0), (uint32_t)(i))
+#else
+#define RREC(R0, i) ((R0) + 20u * (uint32_t)(i))
+#endif
 static inline uint32_t lit(uint32_t ins) { uint32_t op = g16(sp_(ins)); return g32(sp_(((ins + 4u) & ~3u) + (op & 0xFFu) * 4u)); }
 static inline uint32_t bl_tgt(uint32_t a) { const uint8_t *p = sp_(a); uint32_t h = g16(p), l = g16(p + 2); int32_t off = (int32_t)((h & 0x7FFu) << 21) >> 9; return a + 4u + (uint32_t)off + ((l & 0x7FFu) << 1); }
 
@@ -168,7 +186,7 @@ static void row_pick(arm7_t *c, hrow_t *rw, const uint8_t *R0, uint32_t n, uint3
     uint32_t pre = 0;
     rw->n = 0; rw->slow = 0;
     for (int32_t i = (int32_t)n - 1; i >= 0; i--) {
-        const uint8_t *e = R0 + 20u * (uint32_t)i;
+        const uint8_t *e = RREC(R0, i);
         uint32_t k = rej_kind(e, y);
         if (k) { pre += hc[k]; continue; }
         if (rw->n >= HLE_MAXR) { rw->slow = 1; return; }
@@ -203,7 +221,7 @@ static inline uint32_t pixel(arm7_t *c, const hrow_t *rw, const uint8_t *R0, uin
         if (dx >= (int32_t)E->w) { HKC(K_XB); continue; }
         uint32_t m = E->m, v;
         if (m & MFB) { HKC(K_FBP); *cy += E->pre; hf_hit = E->i; return rd16(c, fb + ((((y << 7) + x) & 0xFFFFu) << 1)); }
-        const uint8_t *e = R0 + 20u * E->i;
+        const uint8_t *e = RREC(R0, E->i);
         if (m & MSLOW) v = smp(c, e, (uint32_t)dx & 0xFFu, (y - g16(e + 6)) & 0xFFu, cy, hc);
         else {
             uint32_t xx = (m & MXF) ? E->w - 1u - (uint32_t)dx : (uint32_t)dx;
@@ -234,7 +252,7 @@ static inline uint32_t pixel(arm7_t *c, const hrow_t *rw, const uint8_t *R0, uin
 HLE_COLD static uint32_t pixel_all(arm7_t *c, const uint8_t *R0, uint32_t n, uint32_t x, uint32_t y, uint32_t fb, uint32_t *cy, const uint16_t *hc)
 {
     for (int32_t i = (int32_t)n - 1; i >= 0; i--) {
-        const uint8_t *e = R0 + 20u * (uint32_t)i;
+        const uint8_t *e = RREC(R0, i);
         uint32_t k = rej_kind(e, y);
         if (k) { *cy += hc[k]; continue; }
         int32_t dx = (int16_t)(uint16_t)(x - g16(e + 4));
@@ -255,7 +273,7 @@ HLE_COLD static uint32_t pixel_all(arm7_t *c, const uint8_t *R0, uint32_t n, uin
 /* the layers the walk passed above the hit (or all), by kind */
 static void rej_count(const uint8_t *R0, uint32_t n, uint32_t y)
 {
-    for (int32_t i = (int32_t)n - 1; i > hf_hit; i--) { uint32_t k = rej_kind(R0 + 20u * (uint32_t)i, y); if (k) hk[k]++; }
+    for (int32_t i = (int32_t)n - 1; i > hf_hit; i--) { uint32_t k = rej_kind(RREC(R0, i), y); if (k) hk[k]++; }
 }
 /* host/ref.c: the native fill into hf_dry (no guest writes, no cycles), the guest's code then runs and is compared */
 uint16_t *hf_dry;
@@ -477,7 +495,7 @@ static void t18_hle_chk(arm7_t *c)
             fprintf(stderr, "  computed again at the end: %u differ\n", bad2);
             fprintf(stderr, "  %u pixels differ of %u x %u, args %x %x %x %x, layers %u\n", bad, ck.a3 + 1u - x0, y1 + 1u - y0, ck.a0, ck.a1, ck.a2, ck.a3, sp_(hv.L)[hv.cnt]);
             const uint8_t *R0 = sp_(hv.L) + hv.rec;
-            for (uint32_t i = 0; i < sp_(hv.L)[hv.cnt]; i++) { const uint8_t *e = R0 + 20u * i;
+            for (uint32_t i = 0; i < sp_(hv.L)[hv.cnt]; i++) { const uint8_t *e = RREC(R0, i);
                 fprintf(stderr, "   L%2u img %08x x %4x y %4x w %3u h %3u pal %4x f %04x off %4x\n", i, g32(e), g16(e+4), g16(e+6), e[8], e[9], g16(e+12), g16(e+14), g16(e+16)); }
         }
         if (bad) t18_hle_bad++; else t18_hle_ok++;

@@ -170,6 +170,22 @@ C.zipRead(z, async (b) => new Uint8Array(zlib.inflateRawSync(b))).then(files => 
   const other = new Uint8Array(img); other[0xD49000] = 4; let e2 = '';
   try { await dev.write(other, { onlyChanged: true, keep }, null); } catch (e) { e2 = e.code || e.message; console.log('   (' + e2 + ')'); }
   ok(e2 === 'otherEd', 'flash: other edition refused with keep');
+  // 1.7.8 FORK_GUARD: a device with the fork's Neon item import keeps no save; a ROM with it is not opened
+  if (F.FORK_GUARD) {
+    const w = (b, o, v) => { b[o] = v & 255; b[o + 1] = (v >>> 8) & 255; b[o + 2] = (v >>> 16) & 255; b[o + 3] = v >>> 24; };
+    const fk = new Uint8Array(0x1000000).fill(0xFF);
+    ok(!F.forkMarks(fk) && !F.forkMarks(img), 'fork guard: plain image is no fork');
+    w(fk, 0x107000, 0x5747524E); w(fk, 0x107004, 2); w(fk, 0x107008, 17); ok(F.forkMarks(fk), 'fork guard: growth page found');
+    const fk2 = new Uint8Array(0x1000000).fill(0xFF); w(fk2, 0x107FD0, 0x31495A4E); w(fk2, 0x107FD4, 0x003B0123); w(fk2, 0x107FD8, ~0x003B0123 >>> 0);
+    ok(F.forkMarks(fk2), 'fork guard: item manifest found');
+    const fk3 = new Uint8Array(0x1000000).fill(0xFF); w(fk3, 0x107FD0, 0x31495A4E); w(fk3, 0x107FD4, 0x003B0123);
+    ok(!F.forkMarks(fk3), 'fork guard: magic without its complement is no fork (save data)');
+    const keepMem = new Uint8Array(mem.subarray(0x107000, 0x108000));
+    w(mem, 0x107000, 0x5747524E); w(mem, 0x107004, 2); w(mem, 0x107008, 17);
+    let e3 = ''; try { await dev.write(img, { onlyChanged: true, keep }, null); } catch (e) { e3 = e.code || e.message; }
+    ok(e3 === 'forkDev', 'flash: fork device refused with keep (' + e3 + ')');
+    mem.set(keepMem, 0x107000);
+  }
   // 1.6.6: same firmware (Land on the device, Water in the ROM): save and the device's ID page stay
   const fam = new Uint8Array(img); fam[0xD49000] = 2; fam[0x200001] = 0x43;
   r = await dev.write(fam, { onlyChanged: true, keep }, null);

@@ -2,6 +2,20 @@
 
 Versions are listed newest first.
 
+## 1.7.8 (2026-12-07)
+
+Fixes:
+- V3Emu: a key press no longer starts a wrong melody now and then, for example on the USERNAME page.
+- Menu: TAMA has its TOYS row, and the values on the right are no longer cut off.
+- Menu: LOOK and CHANGE say right away when the Tama is still a baby, instead of "TAMA NOT FOUND" after saving.
+- TamaEmu: FULL CARE and AUTO CARE in the settings no longer open the Gotchi Points, and they fill hunger and happy again.
+- V1Emu: FULL CARE and AUTO CARE work for Genjintchi.
+- TamaEmu: writing with "Keep saves" after a change of the emulator (for example a new download item) no longer damages its firmware on Land, Water and Sky.
+- T18Emu (Sanrio): the call icon is no longer a striped block in the room.
+- Emulators: a worn key no longer counts one press twice now and then.
+- A ROM or device changed with another Paramix version (fork) is no longer mixed with this Studio's saves. This mixing left shops with items without names.
+- Menu: with AUTO CARE on, the Tama grows again. A Tama that has been stuck at one stage grows on its own.
+
 ## 1.7.7 (2026-12-02)
 
 New:

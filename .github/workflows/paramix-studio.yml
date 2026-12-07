@@ -70,6 +70,7 @@ jobs:
           node test/feld_bulk_test.js
           node test/feld_menu_test.js
           node test/feld_slot_clock_test.js
+          node test/src_check_test.js
 
       - name: Build
         working-directory: ${{ env.PROJECT }}

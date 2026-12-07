@@ -404,7 +404,11 @@ static const V1Care CARE[] = {
   { "ANGEL", 15, 15, 0x40, 0x41, 0, 0, 0, 0, 0, 1, 0 V1_CC },
 #else
   { "ANGEL", 15, 15, 0x40, 0x43, 0, 0, 0, 0, 0, 1 },
-#endif { "GENJIN", 4, 5, 0x3E, 0x3D, 0x07, 0x0C, 8, 15, 0, 1 },
+#endif
+#ifdef V1_GENJIN_CARE
+  /* 1.7.8 V1_GENJIN_CARE: this entry stood behind the #endif and was dropped (Genjintchi without AUTO CARE) */
+  { "GENJIN", 4, 5, 0x3E, 0x3D, 0x07, 0x0C, 8, 15, 0, 1 },
+#endif
   { "UMINO", 4, 4, 0x7E, 0x7F, 0x167, 0x70, 15, 15, 0xA6, 1 }, { "YASASHII", 4, 4, 0x31, 0x32, 0x07, 0x0C, 8, 15, 0, 1 },
   { "TAMAOTCH", 4, 4, 0x1E0, 0x1E1, 0, 0, 0, 0, 0, 0 }, { "MORINO", 15, 15, 0x40, 0x41, 0, 0, 0, 0, 0, 1 },
   { "DIGIMON V1", 4, 4, 0x3E, 0x3D, 0x07, 0, 0, 0, 0, 0 }, { "DIGIMON V2", 4, 4, 0x3E, 0x3D, 0x07, 0, 0, 0, 0, 0 },
@@ -913,6 +917,17 @@ void Reset_Handler(void)
 #endif
 #endif
     u32 b = hw_buttons();
+#ifdef KEY_DEB
+    /* 1.7.8 KEY_DEB (GitHub: iD L, one press counted twice now and then): a worn key chatters; the guest's own check
+     * lets a gap of 15 ms through (measured in the device emulator). A press counts at once, a release only after the
+     * keys stood still for KEY_DEB ms, and a new press only KEY_DEB ms after a release */
+    { static u32 kb_, rb_, rt_, kr_; u32 up_, dn_;
+      if (b != rb_) { rb_ = b; rt_ = now; }
+      up_ = kb_ & ~b; dn_ = b & ~kb_;
+      if (up_ && now - rt_ >= KEY_DEB) { kb_ &= ~up_; kr_ = now; }
+      if (dn_ && now - kr_ >= KEY_DEB) kb_ |= dn_;
+      b = kb_; }
+#endif
     if (lock) { if (b) b = 0; else lock = 0; }         /* wait until the keys of the start are released */
 #ifdef V1_PW
     int pw_quiet = !bl && !b && !g_tone_now && !g_menu && !wheel_ms && !pw_hold && g_auto_k < 0 && !clk_chk

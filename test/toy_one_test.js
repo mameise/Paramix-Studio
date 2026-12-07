@@ -32,5 +32,11 @@ for (const p of process.argv.slice(2)) {
   ok(Buffer.compare(Buffer.from(st), Buffer.from(base)) === 0, name + ': strip gives the ROM back');
   const again = F.feldApply(F.feldStrip(on, fe, E), { fields: true, bag: true, tama: true, saves: true, launch: false }, [], fe, E);
   ok(Buffer.compare(Buffer.from(again), Buffer.from(on)) === 0, name + ': build again gives the same ROM');
+  // 1.7.8 TOY_FOREIGN: a ROM whose placement check another tool turned into a bl (helper elsewhere) gets ours
+  { const fr = new Uint8Array(on); const [h1, h2] = F.thumbBl ? F.thumbBl(s, 0xEF0000) : [0, 0];
+    if (h1) { fr[s] = h1 & 0xFF; fr[s + 1] = h1 >> 8; fr[s + 2] = h2 & 0xFF; fr[s + 3] = h2 >> 8;
+      const st2 = F.feldStrip(fr, fe, E); ok(u32(st2, s) === 0x28038AC0, name + ': foreign toy patch: strip restores the check');
+      const on2 = F.feldApply(st2, { fields: true, bag: true, tama: true, saves: true, launch: false }, [], fe, E);
+      ok(!!(F.feldFind(on2, fe.stub).flags & F.F_TOY_ONE), name + ': foreign toy patch: TOYS in the TAMA menu'); } }
 }
 console.log(bad ? bad + ' WRONG' : 'all good'); process.exit(bad ? 1 : 0);

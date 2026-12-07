@@ -99,6 +99,7 @@ const MSG = {
   appSilent: 'the flash app was sent but does not answer. Try again',
   unknownEd: 'unknown edition in the new ROM, untick "keep saves"',
   otherEd: 'the device is {d}, the new ROM is {r}. Untick "keep saves" to switch the edition',
+  forkDev: 'the device has a ROM of another Paramix version (fork), its saves do not fit. Untick "keep saves"',
   noteNoFit: 'field {f} does not fit into the new slot and is not kept',
   noteMoved: 'field {f} moved to the new slot',
   noteDropped: 'the new ROM has no field menu, stored fields on the device are dropped',
@@ -878,7 +879,7 @@ function t18SameGrown(d, dc, n, nc) {
   if (nd > 64 || nn > 64 || nn < nd) return false;
   return eq(8, 4) && eq(16, 256) && eq(272, 2 * nd) && (nn === nd ? eq(272, 128) : true);
 }
-const NEON_HI = true;
+const NEON_HI = true, FAR_IMG = true;
 /* 1.7.7 test15 MYLAB_KEEP: a device with the My Lab firmware (ParamixMyLab) has no Paradise save: nothing of it is kept
  * when a Paradise ROM goes on (its flash app reports an edition anyway) */
 const MYLAB_KEEP = true, MYLAB_GUARD = true;
@@ -900,6 +901,8 @@ function keepPlan(F, E, menu, opts = {}) {
     for (const s of changed) if (s === 0 || (s >= 0x90000 && s < 0x110000)) view.set(await dev.read(s, SECTOR), s);
     // CLEAN_ROM: without the Paradise there is no save of it and no main program at 0x0A0000 (any program may sit
     // there); the menu's clock stays when the device is clean too
+    // 1.7.8 FORK_GUARD: the fork's item import changed the save's items; kept, the shops show items without names
+    if (F.FORK_GUARD && F.forkMarks(view, menu && menu.stub) && !F.forkMarks(img, menu && menu.stub)) throw fe('forkDev');
     const clean = !!(F.isClean && F.isClean(img)), dclean = !!(F.isClean && F.isClean(view)), mainOk = !clean && !dclean;
     // six fields keep pictures from 0xF00000; a start device (1.6.8) may have programs there (the Paradise never writes there)
     const launchImg = !!(menu && F.isLaunch && F.isLaunch(img, menu.stub));
@@ -931,6 +934,13 @@ function keepPlan(F, E, menu, opts = {}) {
         }
         for (let i = 0; i < fi.nslots; i++) for (let a = at(fi, i); a < at(fi, i) + fi.slotSize; a += SECTOR) if (crc32(image, a, SECTOR) !== crc32(img, a, SECTOR)) changed.add(a);
       } else notes.push(note('noteDropped'));
+    }
+    // 1.7.8 FAR_IMG (test: emu_dlckeep_test): the main TamaEmu's far blocks (MAIN_FAR, from 0xF00000) lie in the Paradise
+    // save range of Land/Water/Sky; unless the same layout keeps the device's (farKept), they come from the image
+    let farKept = false; const farImg = [];
+    if (FAR_IMG && mainOk && F.appKind(img) === 2 && u32(img, 0xA0144) >= 6) {
+      const fo = u32(img, 0xA0140 + 164), fk = u32(img, 0xA0140 + 168);
+      if (fk >= 16 && fk < 128 && fo >= 0xF00000) { let n = 0; for (let b = 0; b < 128; b++) { const k = img[0xA0158 + b]; if (k !== 0xFF && k !== 0xFE && k >= fk) n = Math.max(n, k - fk + 1); } if (n) farImg.push([fo, fo + (n << 16)]); }
     }
     const guestR = [];   // 1.6.8: TamaEmu firmware areas; sectors the Studio changed there (download items) come from the image
     const mine = opts.mine || null;
@@ -969,7 +979,7 @@ function keepPlan(F, E, menu, opts = {}) {
         ranges.push([0xC0000, 0x110000], [gOff, Math.max((gOff + gLen + 0xFFF) & ~0xFFF, end)]);
         guestR.push([gOff, Math.max((gOff + gLen + 0xFFF) & ~0xFFF, end)]);
         const [fo, fk] = farW(img);
-        if (fk >= 16 && fk < 128 && fo >= 0xF00000) { let n = 0; for (let b = 0; b < 128; b++) { const k = img[0xA0158 + b]; if (k !== 0xFF && k !== 0xFE && k >= fk) n = Math.max(n, k - fk + 1); } if (n) { ranges.push([fo, fo + (n << 16)]); guestR.push([fo, fo + (n << 16)]); } }   // the far blocks the pet wrote
+        if (fk >= 16 && fk < 128 && fo >= 0xF00000) { let n = 0; for (let b = 0; b < 128; b++) { const k = img[0xA0158 + b]; if (k !== 0xFF && k !== 0xFE && k >= fk) n = Math.max(n, k - fk + 1); } if (n) { ranges.push([fo, fo + (n << 16)]); guestR.push([fo, fo + (n << 16)]); farKept = true; } }   // the far blocks the pet wrote
       } else notes.push(note('noteEmu'));
     }
     if (kind === 1 && dkind === 1) ranges.push([0x10E000, 0x110000]);
@@ -1140,6 +1150,7 @@ function keepPlan(F, E, menu, opts = {}) {
     const prot = new Set();
     for (const [a, b] of ranges) for (let s = a & ~0xFFF; s < b; s += SECTOR) prot.add(s);
     for (const b of t18blocks.concat(t18old)) for (let s = b << 16; s < (b + 1) << 16; s += SECTOR) prot.delete(s);
+    if (!farKept) for (const [a, b] of farImg) for (let s = a; s < b; s += SECTOR) prot.delete(s);   // FAR_IMG
     for (const [a, b] of t18keep) for (let s = a; s < b; s += SECTOR) prot.add(s);
     if (mine) for (const [a, b] of guestR) for (let s = a & ~0xFFF; s < b; s += SECTOR) if (mine.has(s)) prot.delete(s);
     for (const [a, b] of opts.fresh || []) for (let s = a & ~0xFFF; s < b; s += SECTOR) prot.delete(s);   // 1.6.8: imported saves

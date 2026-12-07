@@ -275,6 +275,10 @@ static void irq_enter(void)
   WR(SP | 0x100, PC >> 8); SP = (SP - 1) & 0xFF;
   WR(SP | 0x100, PC & 0xFF); SP = (SP - 1) & 0xFF;
   WR(SP | 0x100, get_ps()); SP = (SP - 1) & 0xFF;
+#ifdef V3_IRQ_CLD
+  DF = 0;   /* 1.7.8: decimal mode ends on entry (RTI brings it back). The ROM's random routine runs SED..CLD with
+             * interrupts open and the tone driver adds ADC #2 without CLD: a decimal add jumped into another melody */
+#endif
   IF = 1; PC = S.addr_irq;
 }
 static void nmi_enter(void)
@@ -283,6 +287,9 @@ static void nmi_enter(void)
     WR(SP | 0x100, PC >> 8); SP = (SP - 1) & 0xFF;
     WR(SP | 0x100, PC & 0xFF); SP = (SP - 1) & 0xFF;
     WR(SP | 0x100, get_ps()); SP = (SP - 1) & 0xFF;
+#ifdef V3_IRQ_CLD
+    DF = 0;
+#endif
     PC = S.addr_nmi;
   }
 }

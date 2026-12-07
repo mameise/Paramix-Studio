@@ -1791,9 +1791,30 @@ static u32 tama_files(u32 old, u32 nw){
   }
   return n;
 }
+#ifdef FELD_NOFILE
+/* 1.7.8 FELD_NOFILE (GitHub "Tama not found" after saving LOOK): a Neon baby has no Tama file yet (measured: the game
+ * keeps drawing the baby from its file, settings alone change nothing). Say so before editing, not after. */
+static int tama_find(u32 id){
+  for(u32 a=g_cfg.user_start; a+PAGE<=g_cfg.user_end && a<SET_A; a+=PAGE){
+    if(ring_page(a)) continue;
+    u32 g=rd32(a+8u); if(g==0u || g>255u) continue;
+    if(rd16(a+14u)==id || rd16(a+12u)==id) return 1;
+  }
+  return 0;
+}
+static int tama_nofile(void){
+  u32 id=t_id(); if(!id || tama_find(id)) return 0;
+  if(t_stage()<3u) message("YOUR TAMA IS A BABY","CHANGE IT AGAIN","WHEN IT IS A KID");
+  else message("TAMA FILE NOT FOUND","NOTHING CHANGED","");
+  return 1;
+}
+#endif
 static void chr_pick(void){
   static const u8 st_list[3]={3,4,5}; u32 si=t_stage()>=3u && t_stage()<=5u ? t_stage()-3u : 2u;
   u32 sel=0, top=0;
+#ifdef FELD_NOFILE
+  if(tama_nofile()) return;
+#endif
   chr_build(st_list[si]);
   for(;;){
     if(!g_chrn){ message("NO CHARACTERS","IN THIS ROM",""); return; }
@@ -2035,6 +2056,9 @@ static u32 look_next(u32 i, int d, u32 st){      /* next character (of stage st,
 static u32 look_idx(u32 id){ for(u32 i=0;i<g_chrn;i++) if(rd16(chr_k(i))==id) return i; return 0xFFFFu; }
 static void look_menu(void){
   u32 to=g_cfg.tama_off;
+#ifdef FELD_NOFILE
+  if(tama_nofile()) return;
+#endif
   g_chrn=0; for(u32 k=0;k<g_cfg.cat_n && g_chrn<256u;k++){ u32 o=g_cfg.cat_off+8u+28u*k, s=fl(o+6)[0]; if(fl(o+2)[0]==2u && s>=3u && s<=5u) g_chr[g_chrn++]=(u16)k; }
   u32 bi=look_idx(t_id()), ei=look_idx(g_set[to+6]|(g_set[to+7]<<8)), col=g_set[to+0x19u]&31u, age=g_set[to+0xCu]|(g_set[to+0xDu]<<8), row=0;
   if(bi==0xFFFFu || !look_rec(rd16(chr_k(bi)))) bi=look_next(g_chrn-1u,1,0);
@@ -2165,12 +2189,28 @@ static void tama_menu(void){
 #else
     big_entry(41,sel==1,"CHANGE",nm,PINK,GREY);
 #endif
+    u16 cc=GREY;
     { u32 to=g_cfg.tama_off; char *p=st; const char *a="FOOD "; while(*a) *p++=*a++; utoa_(g_set[to+0x1Cu],p); while(*p) p++; a=" JOY "; while(*a) *p++=*a++; utoa_(g_set[to+0x1Du],p); while(*p) p++; if(g_set[to+0x10u]){ a=" SICK"; while(*a) *p++=*a++; }
 #if defined(FELD_CARE) && !defined(FELD_CLEAN)
       if(care_hook() && care_enabled(g_set)){ a=" AUTO"; while(*a) *p++=*a++; }
 #endif
-      *p=0; }
-    big_entry(y0+2*dy,sel==2,"CARE",st,ORANGE,GREY);
+      *p=0;
+#ifdef CARE_SHORT
+      /* 1.7.8 CARE_SHORT (GitHub photo: "FOOD 0 JOY" in small rows): next to the big CARE there are 10 letters. Short
+       * form F6 J20, sick instead of the numbers, AUTO CARE as a green value */
+#ifdef FELD_LOOK
+      if(g_small){ p=st;
+        if(g_set[to+0x10u]){ a="SICK"; while(*a) *p++=*a++; }
+        else { *p++='F'; utoa_(g_set[to+0x1Cu],p); while(*p) p++; *p++=' '; *p++='J'; utoa_(g_set[to+0x1Du],p); while(*p) p++; }
+        *p=0;
+#if defined(FELD_CARE) && !defined(FELD_CLEAN)
+        if(care_hook() && care_enabled(g_set)) cc=RGB(120,220,120);
+#endif
+      }
+#endif
+#endif
+    }
+    big_entry(y0+2*dy,sel==2,"CARE",st,ORANGE,cc);
 #ifdef FELD_LOOK
 #ifdef NEON_TRAVEL
 #ifdef TOY_ONE

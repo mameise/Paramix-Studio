@@ -462,6 +462,17 @@ void Reset_Handler(void)
     hw_wdt_feed();
     u32 now = g_ms;
     u32 b = hw_buttons();
+#ifdef KEY_DEB
+    /* 1.7.8 KEY_DEB (GitHub: iD L, one press counted twice now and then): a worn key chatters; the guest's own check
+     * lets a gap of 15 ms through (measured in the device emulator). A press counts at once, a release only after the
+     * keys stood still for KEY_DEB ms, and a new press only KEY_DEB ms after a release */
+    { static u32 kb_, rb_, rt_, kr_; u32 up_, dn_;
+      if (b != rb_) { rb_ = b; rt_ = now; }
+      up_ = kb_ & ~b; dn_ = b & ~kb_;
+      if (up_ && now - rt_ >= KEY_DEB) { kb_ &= ~up_; kr_ = now; }
+      if (dn_ && now - kr_ >= KEY_DEB) kb_ |= dn_;
+      b = kb_; }
+#endif
     if (lock) { if (b) b = 0; else lock = 0; }
     /* wheel steps: one step = 4 phases; each step holds up or down for 150 ms */
     { s32 a = g_enc_acc;

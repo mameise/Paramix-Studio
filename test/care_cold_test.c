@@ -18,6 +18,16 @@ int main(void){
     ok(s[care_layouts[v].heal_timer+4]==0, "timer cleared", v);
     ok(s[p-0xA+1]==0x0C && s[p-5+1]==0x0C, "cold and injury bits kept", v);
     ok(s[p+0x1C]==6 && s[p+0x1D]==20, "fed and happy", v);
+    /* 1.7.8 CARE_DYING: a stuck DYING (state back at 0) is taken back, EVOLUTION stays asked */
+    s[p-0xA]=0x06; s[p-0xA+1]=0x90; s[p-5+1]=0x80; s[p+0x10]=0;
+    care_game(s, v, 0, CARE_AUTOPILOT_PATCH);
+    ok(s[p-0xA]==0x06 && s[p-0xA+1]==0x80 && s[p-5+1]==0x80, "DYING taken back, EVOLUTION and HOMETRG kept", v);
+    s[p-0xA+1]=0x01; s[p+0x10]=4; s[care_layouts[v].heal_timer]=0xD4; s[care_layouts[v].heal_timer+1]=0x0D;
+    care_game(s, v, 0, CARE_AUTOPILOT_PATCH);
+    ok(s[p-0xA+1]==0 && s[p+0x10]==0 && !s[care_layouts[v].heal_timer], "DEATH countdown taken back", v);
+    s[p-0xA+1]=0x20; s[p+0x10]=6;
+    care_game(s, v, 0, CARE_AUTOPILOT_PATCH);
+    ok(s[p-0xA+1]==0x20 && s[p+0x10]==6, "dead Tama left alone", v);
   }
   printf(bad ? "%d WRONG\n" : "all good\n", bad); return bad ? 1 : 0;
 }
